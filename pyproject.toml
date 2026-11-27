@@ -1,0 +1,8 @@
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+extend-select = ["D"]
+exclude = [".git", ".venv", "output"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "pep257"

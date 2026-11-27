@@ -1,0 +1,336 @@
+"""Coleta preços exibidos pela interface pública do Preço da Hora Bahia."""
+
+import argparse
+import csv
+import json
+import re
+import sys
+import unicodedata
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+URL = "https://precodahora.ba.gov.br/"
+CIDADES = {"Ilhéus": "2913606", "Itabuna": "2914802"}
+CARTOES = '[id^="card_list_"]'
+BUSCA = "#top-sbar:visible, #fake-sbar-produtos:visible, #fake-sbar:visible"
+SEM_RESULTADOS = re.compile(
+    r"nenhum (?:produto|resultado)(?: encontrado)?|não (?:foram encontrados|encontramos) "
+    r"(?:produtos|resultados)|exibindo 0 resultados",
+    re.IGNORECASE,
+)
+RESUMO = re.compile(r"consulta realizada com sucesso|você buscou produtos", re.IGNORECASE)
+CAMPOS = (
+    "lote_id", "cidade", "municipio_ibge", "consulta", "descricao_original", "gtin",
+    "quantidade_embalagem", "unidade_embalagem", "loja", "endereco",
+    "preco_centavos", "referencia_venda_exibida", "coletado_em", "fonte",
+)
+CARTOES_JS = """
+cards => cards.map(card => {
+    const text = (selector) => card.querySelector(selector)?.innerText.trim() ?? "";
+    const row = (icon) => card.querySelector(icon)?.parentElement.innerText.trim() ?? "";
+    return {
+        descricao: text(".product-title"),
+        preco: text(".product-price"),
+        gtin: card.querySelector(".search-gtin")?.dataset.gtin ?? "",
+        venda: row(".fa-calendar"),
+        loja: row(".fa-building"),
+        endereco: row(".fa-map-signs")
+    };
+})
+"""
+
+
+def normalizar(texto):
+    """Remove diferenças de caixa, acentuação e espaços nas comparações.
+
+    Args:
+        texto: Texto que será usado em uma comparação normalizada.
+
+    Returns:
+        O texto em caixa baixa, sem acentos e sem espaços nas extremidades.
+    """
+    decomposicao = unicodedata.normalize("NFKD", texto.casefold())
+    return "".join(char for char in decomposicao if not unicodedata.combining(char)).strip()
+
+
+def agora():
+    """Retorna o horário UTC atual no formato ISO 8601, com precisão de segundos.
+
+    Returns:
+        Data e hora atual com informação explícita de fuso horário.
+    """
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def extrair_observacao(cartao, cidade, termo, lote_id, coletado_em):
+    """Valida um cartão do portal e converte seus dados em uma observação.
+
+    Args:
+        cartao: Dados textuais extraídos de um cartão exibido pelo portal.
+        cidade: Município selecionado para a consulta.
+        termo: GTIN ou descrição usada na busca.
+        lote_id: Identificador do lote de coleta.
+        coletado_em: Instante UTC em que a consulta foi concluída.
+
+    Returns:
+        Um par ``(observação, None)`` quando aceito ou ``(None, motivo)``
+        quando o cartão deve ser descartado.
+
+    """
+    endereco = cartao["endereco"]
+    linha, separador, municipio = endereco.rpartition(",")
+    if not separador or not linha.strip() or not municipio.strip():
+        return None, "municipio_nao_confirmado"
+    if normalizar(municipio) != normalizar(cidade):
+        return None, "filial_fora_do_municipio"
+
+    preco = re.fullmatch(r"R\$\s*(\d{1,3}(?:\.\d{3})+|\d+),(\d{2})", cartao["preco"])
+    if not preco or not cartao["descricao"] or not cartao["loja"] or not cartao["venda"]:
+        return None, "cartao_incompleto"
+    centavos = int(preco[1].replace(".", "")) * 100 + int(preco[2])
+    if centavos <= 0:
+        return None, "preco_invalido"
+
+    gtin = cartao["gtin"].strip()
+    if not re.fullmatch(r"(?:[0-9]{8}|[0-9]{12,14})", gtin) or not gtin.strip("0"):
+        gtin = ""
+    if termo.isdecimal() and gtin != termo:
+        return None, "gtin_diferente_da_consulta"
+
+    # Só inferir o tamanho se houver uma única medida e não for um multipack.
+    descricao = cartao["descricao"]
+    medidas = re.findall(
+        r"(\d+(?:[,.]\d+)?)\s*(kg|ml|g|l)\b", descricao, flags=re.IGNORECASE,
+    )
+    quantidade, unidade = "", ""
+    if len(medidas) == 1 and not re.search(r"\d\s*[x×]\s*\d", descricao, re.IGNORECASE):
+        quantidade, unidade = medidas[0]
+    return {
+        "lote_id": lote_id, "cidade": cidade, "municipio_ibge": CIDADES[cidade],
+        "consulta": termo, "descricao_original": descricao, "gtin": gtin,
+        "quantidade_embalagem": quantidade.replace(",", "."), "unidade_embalagem": unidade.lower(),
+        "loja": cartao["loja"], "endereco": endereco, "preco_centavos": centavos,
+        "referencia_venda_exibida": cartao["venda"], "coletado_em": coletado_em,
+        "fonte": URL,
+    }, None
+
+
+def preparar_cidade(page, cidade):
+    """Seleciona no portal o município usado pela consulta atual.
+
+    Args:
+        page: Página Playwright que será configurada.
+        cidade: Município que deve ficar selecionado.
+
+    Raises:
+        RuntimeError: Se o portal estiver indisponível ou selecionar outro
+            município.
+    """
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+    from playwright.sync_api import expect
+
+    resposta = page.goto(URL, wait_until="load")
+    if resposta is None or not resposta.ok:
+        codigo = resposta.status if resposta else "sem resposta"
+        raise RuntimeError(f"Portal indisponível: {codigo}")
+
+    manutencao = page.locator("#modal-popup-manutencao [data-bs-dismiss=modal]").first
+    if manutencao.count():
+        try:
+            manutencao.wait_for(state="visible", timeout=2500)
+        except PlaywrightTimeout:
+            pass  # O portal pode manter o aviso no HTML sem abrir o modal.
+        else:
+            manutencao.click()
+
+    opcoes = page.locator(".btn-options")
+    localizacao = page.get_by_role("button", name="LOCALIZAÇÃO")
+    opcoes.click()
+    try:
+        expect(localizacao).to_be_in_viewport(timeout=3000)
+    except AssertionError:
+        # Um clique prematuro pode acontecer antes de o menu responder ao JS.
+        if manutencao.is_visible():
+            manutencao.click()
+        opcoes.click()
+    localizacao.click()
+    page.locator("#add-center").click()
+    campo = page.locator(".sbar-municipio")
+    campo.click()
+    prefixo = normalizar(cidade[:4])
+    campo.fill(prefixo[:3])
+    campo.press(prefixo[3])
+    opcao = page.locator(f'#sugerir-municipios .set-mun[data-codigo="{CIDADES[cidade]}"]')
+    opcao.click()
+    if normalizar(campo.input_value()) != normalizar(cidade):
+        raise RuntimeError(f"Município selecionado não corresponde a {cidade}.")
+    page.locator("#aplicar:not(.disabled)").click()
+    page.locator("#modal-regions").wait_for(state="hidden")
+
+
+def consultar(page, cidade, termo):
+    """Executa uma busca e extrai os cartões visíveis na primeira página.
+
+    Args:
+        page: Página Playwright já configurada para o município.
+        cidade: Município usado para validar o cabeçalho dos resultados.
+        termo: GTIN ou descrição a pesquisar.
+
+    Returns:
+        Lista de dicionários com os dados brutos dos cartões encontrados.
+
+    Raises:
+        playwright.sync_api.TimeoutError: Se o portal não confirmar a busca
+            e o município ou não exibir os cartões esperados.
+    """
+    busca = page.locator(BUSCA).first
+    busca.fill(termo)
+    if busca.get_attribute("id") == "fake-sbar":
+        page.locator("#fake-sbar-btn").click()
+    else:
+        busca.press("Enter")
+
+    resumo = page.get_by_text(RESUMO).filter(has_text=termo)
+    sem_resultados = page.get_by_text(SEM_RESULTADOS)
+    resumo.or_(sem_resultados).locator("visible=true").first.wait_for()
+    page.get_by_text(
+        re.compile(rf"centro\s+de\s+{re.escape(cidade)}\b", re.IGNORECASE)
+    ).locator("visible=true").first.wait_for()
+    if sem_resultados.locator("visible=true").count():
+        return []
+    cartoes = page.locator(CARTOES).locator("visible=true")
+    cartoes.first.wait_for()
+    return cartoes.evaluate_all(CARTOES_JS)
+
+
+def gravar_lote(diretorio, observacoes, relatorio):
+    """Persiste as observações em CSV e o relatório da execução em JSON.
+
+    Args:
+        diretorio: Pasta do lote, que deve existir antes da chamada.
+        observacoes: Iterable de observações normalizadas.
+        relatorio: Dicionário serializável com o resultado das consultas.
+
+    Raises:
+        OSError: Se não for possível gravar os arquivos no diretório do lote.
+    """
+    with (diretorio / "precos.csv").open("w", encoding="utf-8", newline="") as arquivo:
+        escritor = csv.DictWriter(arquivo, fieldnames=CAMPOS)
+        escritor.writeheader()
+        escritor.writerows(observacoes)
+    (diretorio / "relatorio.json").write_text(
+        json.dumps(relatorio, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+    )
+
+
+def coletar_consulta(page, item, lote_id):
+    """Coleta, valida e contabiliza os cartões de uma cidade e um termo.
+
+    Args:
+        page: Página Playwright usada na consulta.
+        item: Dicionário mutável que identifica e resume a consulta.
+        lote_id: Identificador compartilhado pelo lote atual.
+
+    Returns:
+        Iterável com as observações aceitas, sem duplicidades dentro da
+        consulta.
+    """
+    cidade, termo = item["cidade"], item["consulta"]
+    preparar_cidade(page, cidade)
+    cartoes = consultar(page, cidade, termo)
+    item["cartoes"] = len(cartoes)
+    item["coletado_em"] = agora()
+    observacoes = {}
+    descartados = item["descartados"]
+    for cartao in cartoes:
+        linha, motivo = extrair_observacao(cartao, cidade, termo, lote_id, item["coletado_em"])
+        if motivo:
+            descartados[motivo] = descartados.get(motivo, 0) + 1
+            continue
+        observacoes[tuple(linha.values())] = linha
+
+    item["aceitos"] = len(observacoes)
+    item["duplicados"] = len(cartoes) - len(observacoes) - sum(descartados.values())
+    if observacoes:
+        item["status"] = "ok"
+    elif cartoes:
+        item["status"] = "sem_observacoes_validas"
+    else:
+        item["status"] = "sem_resultados"
+    return observacoes.values()
+
+
+def main():
+    """Processa os argumentos, executa o lote e retorna seu código de saída.
+
+    Returns:
+        ``0`` quando há observações e nenhuma consulta falha; ``1`` quando o
+        lote tem falha ou nenhuma observação.
+
+    Raises:
+        SystemExit: Ao exibir a ajuda, rejeitar argumentos ou detectar que o
+            Playwright não está instalado.
+        OSError: Se não for possível criar ou gravar o lote.
+    """
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cidade", action="append", choices=CIDADES,
+                        help="Repetível; por padrão coleta nas duas cidades.")
+    parser.add_argument("--termo", action="append", required=True,
+                        help="GTIN ou descrição específica. Repetir por produto.")
+    parser.add_argument("--saida", type=Path, default=Path("output/playwright"))
+    parser.add_argument("--visivel", action="store_true", help="Exibe o navegador.")
+    args = parser.parse_args()
+
+    cidades = list(dict.fromkeys(args.cidade or CIDADES))
+    termos = list(dict.fromkeys(termo.strip() for termo in args.termo))
+    if any(len(termo) < 3 for termo in termos):
+        parser.error("Cada termo deve ter pelo menos três caracteres.")
+
+    try:
+        from playwright.sync_api import Error as PlaywrightError
+        from playwright.sync_api import sync_playwright
+    except ModuleNotFoundError as erro:
+        if erro.name != "playwright":
+            raise
+        parser.exit(
+            2, "Playwright não instalado. Execute: python -m pip install -r requirements.txt\n",
+        )
+
+    lote_id = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{uuid4().hex[:8]}"
+    observacoes = []
+    relatorio = {"lote_id": lote_id, "consultas": []}
+    falhou = False
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=not args.visivel)
+            for cidade in cidades:
+                for termo in termos:
+                    item = {"cidade": cidade, "consulta": termo, "descartados": {}}
+                    relatorio["consultas"].append(item)
+                    page = browser.new_page()
+                    page.set_default_timeout(20000)
+                    try:
+                        # Um contexto novo isola a cidade e os resultados da consulta anterior.
+                        observacoes.extend(coletar_consulta(page, item, lote_id))
+                    except (PlaywrightError, RuntimeError) as erro:
+                        falhou = True
+                        item["status"] = "erro"
+                        item["mensagem"] = str(erro)
+                    finally:
+                        page.close()
+                    print(f"{cidade} / {termo}: {item['status']} ({item.get('aceitos', 0)})",
+                          file=sys.stderr)
+    except PlaywrightError as erro:
+        falhou = True
+        relatorio["erro_navegador"] = str(erro)
+
+    diretorio = args.saida / lote_id
+    diretorio.mkdir(parents=True)
+    gravar_lote(diretorio, observacoes, relatorio)
+    print(f"{len(observacoes)} observações: {diretorio}")
+    return 1 if falhou or not observacoes else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
