@@ -28,6 +28,34 @@ agentes que já trabalham nele e por agentes adicionados no futuro.
 - Comentários devem explicar uma decisão ou uma restrição do domínio, não
   narrar sintaxe óbvia.
 
+## Auditabilidade e rastreabilidade
+
+- O código deve tornar possível reconstruir o que aconteceu em cada execução:
+  registre entradas relevantes, configuração efetiva, etapas executadas,
+  decisões de aceitação ou descarte, erros e artefatos produzidos.
+- Prefira relatórios estruturados e mensagens com contexto (por exemplo,
+  cidade, termo, identificador do lote e motivo) a mensagens genéricas ou
+  `print` sem identificação.
+- Não esconda falhas, use estado global implícito ou altere dados silenciosamente.
+  Quando uma decisão for heurística, documente a regra e preserve o motivo no
+  resultado sempre que possível.
+- Preserve a proveniência: informe origem, horário, versão/configuração e
+  identificadores necessários para relacionar logs, resultados e entrada.
+- Toda alteração que afete o comportamento deve incluir uma forma de verificar
+  o resultado, como teste, log estruturado, relatório ou exemplo reproduzível.
+- Ao finalizar, relate explicitamente o que foi executado, o que foi validado,
+  quais limitações permaneceram e onde estão os artefatos de evidência.
+
+## Carregamento destas regras
+
+- Este arquivo na raiz é a fonte de instruções do projeto e deve ser lido antes
+  de editar código. Agentes futuros que iniciarem trabalho neste diretório
+  receberão estas regras pelo contexto do repositório.
+- Um agente que já esteja em execução pode ter carregado uma versão anterior.
+  Para garantir a aplicação, peça que ele releia `AGENTS.md` ou reinicie a
+  tarefa no repositório; a existência do arquivo, sozinha, não reorienta uma
+  resposta que já começou.
+
 ## Verificação obrigatória
 
 Após alterar Python, execute, quando aplicável:
