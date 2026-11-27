@@ -4,6 +4,17 @@ Projeto da disciplina de Inteligência Artificial da UESC (2026.2). O coletor us
 interface pública do [Preço da Hora Bahia](https://precodahora.ba.gov.br/) para
 registrar observações de preços de filiais de Ilhéus e Itabuna.
 
+O [plano do chatbot](docs/plano-chatbot.md) define como comparar a cesta e
+quais entregas ainda faltam. O protótipo atual interpreta a conversa, mas
+ainda não calcula a compra mais barata.
+
+## Experimentar o chatbot
+
+Com o Ollama ativo e o modelo `llama3` instalado, rode
+`python -m segunda_parada.chatbot` e escreva em linguagem natural.
+O [plano de coleta](docs/plano-coleta.md#chatbot-com-llm) mostra como configurar
+o modelo e quais partes ainda não estão integradas ao banco e ao portal.
+
 ## Executar o coletor
 
 Com Python 3.10 ou mais recente, na raiz do repositório:
