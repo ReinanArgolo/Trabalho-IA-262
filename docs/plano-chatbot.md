@@ -67,8 +67,8 @@ uma falta de dados em outra intenção automaticamente.
 | Entrega | Implementação | Critério de aceite |
 |---|---|---|
 | **1. Motor de cesta** | Python com entrada estruturada e base simulada; busca de custo uniforme para uma ou duas filiais. Cada transição aloca um item inteiro a uma filial e soma o preço das embalagens necessárias; incluir a taxa uma vez ao entrar na segunda filial. | Conferir por enumeração de lojas, pares e atribuições de itens; não misturar municípios nem comparar total parcial com completo. |
-| **2. Conversa conectada ao motor** | Reaproveitar Ollama e trocar a intenção principal de “solicitar busca” por “montar ou atualizar cesta”. O estado do agente é mantido pelo código. | O exemplo do usuário leva a esclarecer quantidades ou a mostrar o cálculo. Alterar só o limite de lojas ou a taxa muda o resultado sem perder as demais condições. |
-| **3. Trocas para caber no orçamento** | Fixar as marcas obrigatórias. Quando houver marca preferida que possa ser trocada, a busca em largura testa primeiro zero trocas, depois uma, depois duas, reotimizando o plano em cada alternativa. | A primeira alternativa que cabe no orçamento usa o menor número de trocas. Se não houver solução, informar a lacuna. Item sem preferência prévia não conta como troca. |
+| **2. Trocas para caber no orçamento** | Fixar as marcas obrigatórias. Quando houver marca preferida que possa ser trocada, a busca em largura testa primeiro zero trocas, depois uma, depois duas, reotimizando o plano em cada alternativa. | A primeira camada que cabe no orçamento usa o menor número de trocas. Se não houver solução, informar a lacuna. Item sem preferência prévia não conta como troca. |
+| **3. Conversa conectada ao motor** | Trocar a intenção principal de “solicitar busca” por “montar ou atualizar cesta”. O código mantém o estado e o LLM interpreta somente a alteração pedida. | O exemplo do usuário leva a esclarecer quantidades ou a mostrar o cálculo. Alterar só o limite de lojas ou a taxa muda o resultado sem perder as demais condições. |
 | **4. Base auditada e consultas reais** | Ler do Neon só observações elegíveis por cidade e lote. A coleta fica separada da resposta e só entra no cálculo após revisão. | Cada linha de compra é rastreável. O sistema apresenta cobertura parcial quando não consegue fechar a lista e identifica a origem real ou simulada. |
 | **5. Aprendizagem** | ID3 para correspondência de descrições sem GTIN, com pares rotulados e produtos de teste separados. K-Means por categoria e semana para demonstração e, se houver histórico suficiente, análise dos perfis reais. | Não usar ID3 ou K-Means para preencher preços ausentes. Separar demonstração com dados simulados de conclusões sobre lojas reais. |
 
@@ -76,6 +76,64 @@ No primeiro motor, cada item usa **uma filial e uma opção de embalagem por
 plano**. Quantidades maiores usam múltiplas unidades dessa embalagem. Misturar
 tamanhos ou repartir o mesmo item entre filiais pode ser avaliado depois;
 a comparação inicial deve declarar essa restrição.
+
+## Plano de desenvolvimento do motor de decisão
+
+Nesta etapa, a entrega é um motor Python testável, com entrada estruturada e
+preços simulados. Não depende do chatbot, do LangGraph, do Gemini, do Neon
+ou de uma nova coleta. A integração com a conversa vem depois que os totais
+e as sugestões puderem ser conferidos sem um modelo de linguagem.
+
+| Ordem | Trabalho | Como verificar |
+|---|---|---|
+| **1. Fixar entrada e base simulada** | Definir a cesta, as observações de preço e os dois cenários de referência da seção abaixo. Validar quantidade, unidade, cidade, limite de lojas e valores monetários. | A mesma entrada é reproduzível sem rede. Dados de outra cidade, lote ou tipo não entram no cálculo. |
+| **2. Gerar opções de compra** | Filtrar as observações compatíveis por item: produto/variante, unidade e marca ou GTIN, quando exigido. Converter kg/g e L/mL e calcular quantas embalagens inteiras são necessárias. | Para 1,2 kg em pacotes de 500 g, o plano compra três pacotes e informa 1,5 kg. Se não houver opção para um item em certa filial, registrar a lacuna. |
+| **3. Comparar filiais por custo uniforme** | Obter o melhor plano completo de uma filial e, se permitido, o melhor que use duas filiais de fato. Mostrar o custo de produtos, o deslocamento e o valor de empate. | Conferir cada ótimo por enumeração independente de filiais, pares e atribuições dos itens; reproduzir os totais da tabela simulada. |
+| **4. Encontrar trocas mínimas por busca em largura** | Usar a comparação como cálculo de custo em cada alternativa. Alterar apenas preferências flexíveis e comparar os resultados dentro do orçamento. | Testar orçamento já atendido, uma troca suficiente, duas necessárias e orçamento impossível sem violar uma restrição. |
+| **5. Fechar o contrato de saída** | Entregar resultados estruturados com compras por filial, totais, restrições preservadas, trocas e cobertura. Expor um exemplo local reproduzível sem LLM. | Os testes verificam os resultados e a origem dos preços. Uma cesta incompleta não recebe total de cesta completa nem é declarada vencedora. |
+
+### Contrato entre a cesta e o motor
+
+- **Entrada:** município, itens identificados com quantidade e unidade,
+  variante e restrições de marca/GTIN, limite de uma ou duas filiais, taxa da
+  segunda parada e orçamento opcional. Marca obrigatória não pode ser trocada;
+  preferência flexível só pode ser relaxada pela busca de trocas. Marca não
+  informada não é uma preferência. Os preços vêm de um lote e tipo explícitos.
+- **Cálculo:** usar unidades-base inteiras (g, mL ou unidade) e centavos. A
+  quantidade de pacotes é o arredondamento para cima de “quantidade solicitada
+  ÷ tamanho do pacote”. O preço por unidade-base é informativo: o motor soma
+  o preço dos pacotes efetivamente comprados.
+- **Saída:** plano de uma filial, plano de duas quando permitido, ou motivo
+  de indisponibilidade para cada modalidade. Cada opção completa contém itens,
+  embalagens, filial, preços, fonte, data e lote; a saída também descreve lacunas,
+  se o orçamento foi respeitado e quais preferências foram trocadas.
+
+### Como cada busca funciona
+
+**Custo uniforme — minimizar centavos.** Um estado representa o próximo item
+da cesta e o conjunto de filiais já usadas. Uma ação escolhe uma das opções
+compatíveis para aquele item e soma seu subtotal. A taxa de deslocamento entra
+somente quando uma ação acrescenta a segunda filial. Com custos não negativos,
+o primeiro plano completo retirado da fila de prioridade para a quantidade de
+filiais buscada é ótimo. Usar desempate determinístico para reproduzir a saída.
+Sem taxa informada, comparar subtotais e informar o valor de empate quando
+houver uma economia bruta na compra dividida; não supor deslocamento grátis.
+Um plano de duas filiais com taxa desconhecida não deve ser dado como
+confirmado dentro do orçamento: informar seu subtotal e a margem para a taxa.
+
+**Busca em largura — minimizar trocas.** A camada zero preserva todas as
+preferências. Cada ação libera uma única preferência flexível para o mesmo
+item, sem mudar variante, quantidade, GTIN obrigatório, cidade ou limite de
+filiais. Para cada conjunto de preferências liberadas, recalcular o menor custo
+por busca de custo uniforme. Avaliar toda a primeira camada viável e escolher
+o menor custo entre as cestas que cabem no orçamento. Contar na saída as
+trocas efetivas, não marcas escolhidas para itens sem preferência. Se não
+houver solução, distinguir preço acima do orçamento de falta de cobertura.
+
+A enumeração de conferência deve usar as mesmas **regras de elegibilidade**,
+mas não a mesma fila ou a mesma rotina de busca. Guardar no resultado a
+origem do lote e as condições efetivas para conferir os números e explicar
+por que uma filial ou uma alternativa ficou fora.
 
 ## Primeiro teste de apresentação — valores simulados
 
@@ -96,5 +154,15 @@ Total de **R$ 45 antes do deslocamento**. Com R$ 3, empata com comprar tudo
 no B. Com R$ 7, dividir custa R$ 52 e a melhor opção é o B por R$ 48.
 Se faltar o preço do frango em ambas as lojas, não há vencedor para a
 cesta completa, em vez de somar só leite, feijão e macarrão.
+
+### Caso de verificação das trocas
+
+Em uma única filial fictícia, suponha leite preferido por R$ 18, feijão
+preferido por R$ 16 e café de marca obrigatória por R$ 20. As alternativas
+compatíveis de leite e feijão custam R$ 13 e R$ 9. Sem trocar marcas, a cesta
+custa R$ 54. Com orçamento de R$ 50, trocar só o feijão vence: R$ 47, em vez
+de R$ 49 trocando só o leite. Com R$ 43 de orçamento, só trocar ambos resolve
+(R$ 42). Com R$ 41, nenhuma troca permitida dá uma cesta viável. O café deve
+permanecer fixo em todos os casos.
 
 Referência: [Materiais de Inteligência Artificial 2026.2](https://sites.google.com/site/alvarodegas/degas-home-page/acad%C3%AAmico/disciplinas/2026-2/26_2_ia).
