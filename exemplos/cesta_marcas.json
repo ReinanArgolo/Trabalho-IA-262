@@ -1,0 +1,88 @@
+{
+  "cidade": "Itabuna",
+  "itens": [
+    {
+      "produto": "leite",
+      "quantidade": 1,
+      "unidade": "L",
+      "marca": "Original",
+      "aceita_troca": true
+    },
+    {
+      "produto": "feijão",
+      "quantidade": 1,
+      "unidade": "kg",
+      "marca": "Original",
+      "aceita_troca": true
+    },
+    {
+      "produto": "café",
+      "quantidade": 1,
+      "unidade": "un",
+      "marca": "Original",
+      "aceita_troca": false
+    }
+  ],
+  "lote": {
+    "lote_id": "demo-marcas-01",
+    "tipo": "simulado",
+    "fonte": "Exemplo didático de trocas",
+    "data": "2026-12-04",
+    "ofertas": [
+      {
+        "produto": "leite",
+        "quantidade": 1,
+        "unidade": "L",
+        "marca": "Original",
+        "preco_centavos": 1800,
+        "cidade": "Itabuna",
+        "filial": "A"
+      },
+      {
+        "produto": "feijão",
+        "quantidade": 1,
+        "unidade": "kg",
+        "marca": "Original",
+        "preco_centavos": 1600,
+        "cidade": "Itabuna",
+        "filial": "A"
+      },
+      {
+        "produto": "café",
+        "quantidade": 1,
+        "unidade": "un",
+        "marca": "Original",
+        "preco_centavos": 2000,
+        "cidade": "Itabuna",
+        "filial": "A"
+      },
+      {
+        "produto": "leite",
+        "quantidade": 1,
+        "unidade": "L",
+        "marca": "Alternativa",
+        "preco_centavos": 1300,
+        "cidade": "Itabuna",
+        "filial": "A"
+      },
+      {
+        "produto": "feijão",
+        "quantidade": 1,
+        "unidade": "kg",
+        "marca": "Alternativa",
+        "preco_centavos": 900,
+        "cidade": "Itabuna",
+        "filial": "A"
+      },
+      {
+        "produto": "café",
+        "quantidade": 1,
+        "unidade": "un",
+        "marca": "Alternativa",
+        "preco_centavos": 100,
+        "cidade": "Itabuna",
+        "filial": "A"
+      }
+    ]
+  }
+}
