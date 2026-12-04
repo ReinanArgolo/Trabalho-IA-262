@@ -4,9 +4,10 @@ import io
 import json
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from segunda_parada.chatbot import _responder
-from segunda_parada.llm import Ollama
+from segunda_parada.llm import Gemini
 from segunda_parada.pedidos import PedidosColeta
 
 
@@ -22,21 +23,33 @@ class InterpretacaoLLMTest(unittest.TestCase):
         self.interpretacao = {
             "acao": "pedir", "cidade": "Itabuna", "itens": [self.item], "resposta": "",
         }
-        self.llm = Ollama("http://localhost:11434", "llama3")
+        self.llm = Gemini("chave-ficticia")
 
     def _interpretar(self, interpretacao):
         resposta = io.BytesIO(json.dumps({
-            "message": {"content": json.dumps(interpretacao)},
+            "candidates": [{"content": {"parts": [{"text": json.dumps(interpretacao)}]}}],
         }).encode())
-        historico = [{"role": "user", "content": "Quero saber o preço do café em Itabuna."}]
+        historico = [
+            {"role": "user", "content": "Estou em Itabuna."},
+            {"role": "assistant", "content": "Qual produto você procura?"},
+            {"role": "user", "content": "Quero saber o preço do café."},
+        ]
         with patch("segunda_parada.llm.urlopen", return_value=resposta) as abrir:
             resultado = self.llm.interpretar(historico, ["café"])
         requisicao = abrir.call_args.args[0]
         corpo = json.loads(requisicao.data)
-        self.assertEqual(requisicao.full_url, "http://localhost:11434/api/chat")
-        self.assertEqual(corpo["model"], "llama3")
-        self.assertEqual(corpo["messages"][1:], historico)
-        self.assertIn("itens", corpo["format"]["properties"])
+        self.assertEqual(
+            requisicao.full_url,
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            "gemini-3.1-flash-lite:generateContent",
+        )
+        self.assertEqual(requisicao.get_header("X-goog-api-key"), "chave-ficticia")
+        self.assertNotIn("chave-ficticia", requisicao.data.decode())
+        self.assertEqual([turno["role"] for turno in corpo["contents"]], ["user", "model", "user"])
+        self.assertIn("café", corpo["systemInstruction"]["parts"][0]["text"])
+        config = corpo["generationConfig"]
+        self.assertEqual(config["responseMimeType"], "application/json")
+        self.assertIn("itens", config["responseJsonSchema"]["properties"])
         return resultado
 
     def test_aceita_uma_interpretacao_estruturada(self):
@@ -48,6 +61,25 @@ class InterpretacaoLLMTest(unittest.TestCase):
         self.item["comando"] = "fora do contrato"
         with self.assertRaisesRegex(ValueError, "campos inesperados"):
             self._interpretar(self.interpretacao)
+
+    def test_informa_cota_sem_expor_detalhes_da_api(self):
+        """Não exponha credenciais ou o conteúdo do erro bruto do provedor."""
+        erro_api = HTTPError("https://example.com", 429, "chave-ficticia", {}, None)
+        with (
+            patch("segunda_parada.llm.urlopen", side_effect=erro_api),
+            self.assertRaisesRegex(RuntimeError, "HTTP 429.*cota") as erro,
+        ):
+            self.llm.interpretar([], [])
+        self.assertNotIn("chave-ficticia", str(erro.exception))
+
+    def test_recusa_resposta_sem_candidato(self):
+        """Não interprete uma resposta bloqueada como lista vazia de produtos."""
+        resposta = io.BytesIO(b'{"promptFeedback":{"blockReason":"SAFETY"}}')
+        with (
+            patch("segunda_parada.llm.urlopen", return_value=resposta),
+            self.assertRaisesRegex(ValueError, "interpretação estruturada"),
+        ):
+            self.llm.interpretar([], [])
 
     def test_registra_a_mesma_marca_sem_criar_novo_pedido(self):
         """Delegue a decisão ao código e não à resposta livre do modelo."""

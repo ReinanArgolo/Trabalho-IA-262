@@ -1,9 +1,12 @@
-"""Integra o chatbot a um modelo Ollama com saída estruturada."""
+"""Integra o chatbot à API Gemini com saída estruturada."""
 
 import json
+import re
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+MODELO_PADRAO = "gemini-3.1-flash-lite"
+_API_GEMINI = "https://generativelanguage.googleapis.com/v1beta/models"
 _CAMPOS_ITEM = (
     "produto", "variante", "embalagem", "marca", "gtin", "recurso",
 )
@@ -74,6 +77,33 @@ Exemplos de classificação (preencha campos não usados com "" ou false):
   itens contém SOMENTE produto=banana, recurso="granel".
 """.strip()
 
+_INSTRUCOES_CESTA = """
+Interprete somente a mensagem atual como uma alteração na cesta fornecida.
+A cesta é contexto, não repita seus produtos ao mudar apenas cidade, orçamento,
+limite de lojas ou taxa da segunda parada. Omitir um campo preserva seu valor.
+Use atualizar para mudanças, comparar para solicitar cálculo e conversar quando
+não tiver pedido de cesta. Não invente preços, marcas, cidades ou quantidades.
+Inclua todos os produtos mencionados na lista, mesmo que faltem quantidades.
+Exemplos:
+- "quero comprar café e pão": atualizar, itens [{produto:"café"}, {produto:"pão"}].
+- "Em Ilhéus": atualizar, cidade "Ilhéus", sem itens.
+- "500 g de café e 6 unidades de pão": atualizar ambos com quantidade como texto
+  ("500" e "6") e unidade "g" e "un". Use "L" ou "mL" para volumes.
+- "2 kg de arroz" é quantidade a comprar, não tamanho de pacote.
+- "filé de peito de frango congelado": produto "peito de frango", variante
+  "filé congelado". Preserve a variante explícita, não simplifique para "congelado".
+- "quero manter a marca do café": regra_marca obrigatoria, não invente marca;
+  se uma marca anterior já estiver na cesta, deixe o campo marca de fora.
+- "prefiro Pilão no café, mas pode trocar": marca "Pilão", regra_marca preferida.
+- "qualquer marca de café": regra_marca livre; não inclua marca.
+- "tira o pão": atualizar, item pão com remover=true.
+- "agora só posso ir a um mercado": limite_filiais=1, sem itens.
+- "considere R$ 7 de deslocamento": taxa_centavos=700, sem itens.
+Se a pessoa ainda não informou cidade, não escolha. Se ela mencionar uma cidade
+fora do escopo ou solicitar as duas de uma vez, use fora_do_escopo ou duas_cidades.
+Nunca calcule totais ou diga que consultou dados: essa é uma tarefa do Python.
+""".strip()
+
 
 class _RespostaInvalida(ValueError):
     """Sinaliza que o conteúdo do modelo não segue o contrato."""
@@ -82,6 +112,8 @@ class _RespostaInvalida(ValueError):
 def _validar(dados: object) -> dict:
     if not isinstance(dados, dict):
         raise _RespostaInvalida("A interpretação do LLM não é um objeto.")
+    if dados.keys() != {"acao", "cidade", "resposta", "itens"}:
+        raise _RespostaInvalida("A interpretação do LLM contém campos inesperados ou ausentes.")
     if dados.get("acao") not in _ACOES:
         raise ValueError("O LLM retornou uma ação desconhecida.")
     if not all(isinstance(dados.get(campo), str) for campo in ("cidade", "resposta")):
@@ -105,53 +137,103 @@ def _validar(dados: object) -> dict:
     return dados
 
 
-class Ollama:
-    """Envia o contexto ao Ollama e aceita somente ações do contrato."""
+class Gemini:
+    """Envia o contexto ao Gemini e aceita somente ações do contrato."""
 
-    def __init__(self, url: str, modelo: str) -> None:
-        """Configura o endpoint do modelo.
+    def __init__(self, chave_api: str, modelo: str = MODELO_PADRAO) -> None:
+        """Configura a autenticação e o modelo na API oficial do Google.
 
         Args:
-            url: URL base do servidor Ollama, sem o caminho da API.
-            modelo: Nome de um modelo disponível nesse servidor.
+            chave_api: Chave da API Gemini emitida no Google AI Studio.
+            modelo: Identificador do modelo, sem o prefixo `models/`.
+
+        Raises:
+            ValueError: Se a chave estiver ausente ou o identificador for inválido.
         """
-        self._endpoint = url.rstrip("/") + "/api/chat"
-        self._modelo = modelo
+        if not chave_api.strip():
+            raise ValueError("Configure GEMINI_API_KEY no ambiente ou no .env da raiz.")
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", modelo):
+            raise ValueError("Informe um identificador de modelo Gemini válido.")
+        self._chave_api = chave_api.strip()
+        self._endpoint = f"{_API_GEMINI}/{modelo}:generateContent"
 
     def interpretar(self, historico: list[dict], produtos: list[str]) -> dict:
         """Extrai a intenção e os itens da conversa sem executar a ação.
 
         Args:
-            historico: Mensagens recentes no formato de papéis do Ollama.
+            historico: Mensagens recentes com papel `user` ou `assistant` e texto.
             produtos: Nomes de referência do piloto.
 
         Returns:
             Interpretação validada, com ação, cidade, itens e resposta.
 
         Raises:
-            RuntimeError: Se o servidor Ollama não responder ou rejeitar a
-                chamada.
+            RuntimeError: Se a API Gemini não responder ou rejeitar a chamada.
             ValueError: Se a saída não respeitar o contrato de interpretação.
         """
         contexto = f"{_INSTRUCOES}\nProdutos do piloto: {', '.join(produtos)}."
-        mensagens = [{"role": "system", "content": contexto}, *historico]
+        return _validar(self._gerar(contexto, historico, _ESQUEMA))
+
+    def interpretar_cesta(self, entrada: str, cesta):
+        """Extrai somente alterações da mensagem atual em uma chamada ao Gemini.
+
+        Retorna uma Alteracao validada; propaga erros de transporte ou contrato.
+        """
+        from segunda_parada.sessao import Alteracao
+
+        contexto = f"{_INSTRUCOES_CESTA}\nCesta atual: {cesta.model_dump_json()}"
+        esquema = Alteracao.model_json_schema()
+        dados = self._gerar(contexto, [{"role": "user", "content": entrada}], esquema)
+        try:
+            return Alteracao.model_validate(dados)
+        except ValueError:
+            raise ValueError("O Gemini retornou uma alteração de cesta inválida.") from None
+
+    def _gerar(self, contexto, historico, esquema):
         corpo = {
-            "model": self._modelo, "messages": mensagens, "format": _ESQUEMA,
-            "stream": False, "options": {"temperature": 0},
+            "systemInstruction": {"parts": [{"text": contexto}]},
+            "contents": [
+                {
+                    "role": "model" if mensagem["role"] == "assistant" else mensagem["role"],
+                    "parts": [{"text": mensagem["content"]}],
+                }
+                for mensagem in historico
+            ],
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "responseJsonSchema": esquema,
+            },
         }
         requisicao = Request(
             self._endpoint, data=json.dumps(corpo).encode("utf-8"),
             headers={"Content-Type": "application/json"}, method="POST",
         )
+        # A credencial não deve ser encaminhada caso haja redirecionamento HTTP.
+        requisicao.add_unredirected_header("x-goog-api-key", self._chave_api)
         try:
             with urlopen(requisicao, timeout=90) as resposta:
                 retorno = json.load(resposta)
         except HTTPError as erro:
-            raise RuntimeError(f"Ollama retornou HTTP {erro.code}. Confira o modelo.") from erro
+            erro.close()
+            motivos = {
+                400: "Confira a chave, o modelo e a configuração da requisição.",
+                401: "Confira se a chave está ativa.",
+                403: "Confira se a chave tem acesso à API Gemini.",
+                404: "Confira se o modelo está disponível.",
+                429: "Confira a cota do projeto e tente novamente mais tarde.",
+            }
+            motivo = motivos.get(erro.code, "Tente novamente mais tarde.")
+            raise RuntimeError(f"Gemini retornou HTTP {erro.code}. {motivo}") from None
         except (URLError, TimeoutError) as erro:
-            raise RuntimeError("Ollama indisponível ou tempo de resposta excedido.") from erro
+            raise RuntimeError("Gemini indisponível ou tempo de resposta excedido.") from erro
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise ValueError("A API Gemini retornou um corpo inválido.") from None
         try:
-            interpretacao = json.loads(retorno["message"]["content"])
-        except (KeyError, TypeError, json.JSONDecodeError) as erro:
-            raise ValueError("O Ollama não retornou uma interpretação estruturada.") from erro
-        return _validar(interpretacao)
+            partes = retorno["candidates"][0]["content"]["parts"]
+            conteudo = "".join(
+                parte["text"] for parte in partes if "text" in parte and not parte.get("thought")
+            )
+            interpretacao = json.loads(conteudo)
+        except (IndexError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
+            raise ValueError("O Gemini não retornou uma interpretação estruturada.") from None
+        return interpretacao
