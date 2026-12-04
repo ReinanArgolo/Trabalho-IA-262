@@ -205,7 +205,7 @@ def consultar(page, cidade, termo):
 
 
 def gravar_lote(diretorio, observacoes, relatorio):
-    """Persiste as observações em CSV e o relatório da execução em JSON.
+    """Grava as observações em CSV e o relatório da execução em JSON.
 
     Args:
         diretorio: Pasta do lote, que deve existir antes da chamada.
@@ -261,31 +261,52 @@ def coletar_consulta(page, item, lote_id):
     return observacoes.values()
 
 
-def main():
-    """Processa os argumentos, executa o lote e retorna seu código de saída.
+def _termo_busca(valor: str) -> str:
+    termo = valor.strip()
+    if len(termo) < 3:
+        raise argparse.ArgumentTypeError("Cada termo deve ter pelo menos três caracteres.")
+    return termo
 
-    Returns:
-        ``0`` quando há observações e nenhuma consulta falha; ``1`` quando o
-        lote tem falha ou nenhuma observação.
 
-    Raises:
-        SystemExit: Ao exibir a ajuda, rejeitar argumentos ou detectar que o
-            Playwright não está instalado.
-        OSError: Se não for possível criar ou gravar o lote.
+def adicionar_argumentos_coleta(parser: argparse.ArgumentParser) -> None:
+    """Registra as opções de coleta usadas pelos comandos do projeto.
+
+    Args:
+        parser: Interpretador de argumentos que receberá as opções.
     """
-    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cidade", action="append", choices=CIDADES,
                         help="Repetível; por padrão coleta nas duas cidades.")
-    parser.add_argument("--termo", action="append", required=True,
+    parser.add_argument("--termo", action="append", required=True, type=_termo_busca,
                         help="GTIN ou descrição específica. Repetir por produto.")
     parser.add_argument("--saida", type=Path, default=Path("output/playwright"))
     parser.add_argument("--visivel", action="store_true", help="Exibe o navegador.")
-    args = parser.parse_args()
 
-    cidades = list(dict.fromkeys(args.cidade or CIDADES))
-    termos = list(dict.fromkeys(termo.strip() for termo in args.termo))
-    if any(len(termo) < 3 for termo in termos):
-        parser.error("Cada termo deve ter pelo menos três caracteres.")
+
+def coletar_lote(
+    cidades: list[str] | None,
+    termos: list[str],
+    saida: Path,
+    *,
+    visivel: bool = False,
+) -> tuple[Path, int]:
+    """Executa as consultas e salva um lote local auditável.
+
+    Args:
+        cidades: Nomes dos municípios do piloto, ou None para consultar todos.
+        termos: Termos ou GTINs já validados pelo comando chamador.
+        saida: Diretório pai dos lotes da coleta.
+        visivel: Se verdadeiro, exibe a janela do navegador.
+
+    Returns:
+        Caminho do lote e código: zero para coleta com observações e sem
+        erros; um quando houve falha ou nenhuma observação válida.
+
+    Raises:
+        RuntimeError: Se Playwright não estiver instalado.
+        OSError: Se não for possível criar ou gravar o lote.
+    """
+    cidades = list(dict.fromkeys(cidades or CIDADES))
+    termos = list(dict.fromkeys(termos))
 
     try:
         from playwright.sync_api import Error as PlaywrightError
@@ -293,9 +314,9 @@ def main():
     except ModuleNotFoundError as erro:
         if erro.name != "playwright":
             raise
-        parser.exit(
-            2, "Playwright não instalado. Execute: python -m pip install -r requirements.txt\n",
-        )
+        raise RuntimeError(
+            "Playwright não instalado. Execute: python -m pip install -r requirements.txt",
+        ) from erro
 
     lote_id = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{uuid4().hex[:8]}"
     observacoes = []
@@ -303,7 +324,7 @@ def main():
     falhou = False
     try:
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=not args.visivel)
+            browser = playwright.chromium.launch(headless=not visivel)
             for cidade in cidades:
                 for termo in termos:
                     item = {"cidade": cidade, "consulta": termo, "descartados": {}}
@@ -325,11 +346,33 @@ def main():
         falhou = True
         relatorio["erro_navegador"] = str(erro)
 
-    diretorio = args.saida / lote_id
+    diretorio = saida / lote_id
     diretorio.mkdir(parents=True)
     gravar_lote(diretorio, observacoes, relatorio)
     print(f"{len(observacoes)} observações: {diretorio}")
-    return 1 if falhou or not observacoes else 0
+    return diretorio, int(falhou or not observacoes)
+
+
+def main() -> int:
+    """Executa a coleta local a partir da linha de comando.
+
+    Returns:
+        Zero quando o lote tem observações sem falhas, ou um se a coleta
+        não for concluída com sucesso.
+
+    Raises:
+        SystemExit: Para exibir ajuda, rejeitar argumentos ou avisar que
+            Playwright não está instalado.
+        OSError: Se não for possível salvar o lote local.
+    """
+    parser = argparse.ArgumentParser(description=__doc__)
+    adicionar_argumentos_coleta(parser)
+    args = parser.parse_args()
+    try:
+        _, codigo = coletar_lote(args.cidade, args.termo, args.saida, visivel=args.visivel)
+    except RuntimeError as erro:
+        parser.exit(2, f"{erro}\n")
+    return codigo
 
 
 if __name__ == "__main__":

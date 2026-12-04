@@ -1,0 +1,14 @@
+{
+  "arroz": ["branco tipo 1", "1 kg"],
+  "feijão": ["carioca tipo 1", "1 kg"],
+  "leite": ["integral UHT", "1 L"],
+  "café": ["tradicional torrado moído", "500 g"],
+  "açúcar": ["cristal", "1 kg"],
+  "óleo": ["de soja", "900 mL"],
+  "macarrão": ["espaguete sêmola", "500 g"],
+  "farinha de trigo": ["sem fermento", "1 kg"],
+  "flocão de milho": ["", "500 g"],
+  "sal": ["refinado iodado", "1 kg"],
+  "aveia": ["flocos finos", "170 g"],
+  "molho de tomate": ["tradicional", "300 g"]
+}
