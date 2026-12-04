@@ -1,0 +1,801 @@
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import {
+	type Cesta,
+	centavos,
+	type Cidade,
+	exemplo,
+	type Item,
+	medida,
+	nomesProdutos,
+	reais,
+	type RegraMarca,
+	type Resultado,
+	type Unidade,
+} from "./cesta";
+import { consultar, receberCesta, receberResultado } from "./api";
+import { PreviaCesta } from "./PreviaCesta";
+import { ResultadoCompra } from "./ResultadoCompra";
+import estilos from "./App.module.css";
+
+const cidades: Cidade[] = ["Itabuna", "Ilhéus"];
+
+const sugestoes = [
+	{
+		titulo: "Uma ou duas lojas?",
+		detalhe: "Leite, feijão, macarrão e frango · R$ 7 de deslocamento",
+		lista: exemplo,
+		condicoes: { limite: 2, orcamento: "", deslocamento: "7,00" },
+	},
+	{
+		titulo: "Compra da semana",
+		detalhe: "Arroz, feijão, leite e café · Até R$ 120",
+		lista: "2 kg de arroz, 1 kg de feijão, 2 L de leite e 500 g de café",
+		condicoes: { limite: 2, orcamento: "120,00", deslocamento: "" },
+	},
+	{
+		titulo: "Tudo em uma loja",
+		detalhe: "Café, feijão e arroz · Sem segunda parada",
+		lista: "500 g de café, 1 kg de feijão e 1 kg de arroz",
+		condicoes: { limite: 1, orcamento: "", deslocamento: "" },
+	},
+] as const;
+
+const inicial: Cesta = {
+	cidade: null,
+	itens: [],
+	limite: 2,
+	deslocamento: "",
+	orcamento: "",
+};
+
+interface Pendencia {
+	campo: string;
+	mensagem: string;
+}
+
+function verificar(cesta: Cesta): Pendencia | null {
+	if (!cesta.cidade)
+		return {
+			campo: "cidade-cesta",
+			mensagem: "Escolha Ilhéus ou Itabuna.",
+		};
+	for (const item of cesta.itens) {
+		if (!item.nome.trim())
+			return {
+				campo: `nome-${item.id}`,
+				mensagem: "Informe o nome do produto.",
+			};
+		if (!item.unidade || !medida(item.quantidade, item.unidade)) {
+			return {
+				campo: `quantidade-${item.id}`,
+				mensagem: `Informe uma quantidade válida para ${item.nome}.`,
+			};
+		}
+		if (item.regraMarca !== "livre" && !item.marca.trim()) {
+			return {
+				campo: `marca-${item.id}`,
+				mensagem: `Informe a marca de ${item.nome}.`,
+			};
+		}
+	}
+	if (
+		cesta.limite === 2 &&
+		cesta.deslocamento.trim() &&
+		centavos(cesta.deslocamento) === null
+	) {
+		return {
+			campo: "deslocamento",
+			mensagem: "Informe um deslocamento válido, como 7,00.",
+		};
+	}
+	if (cesta.orcamento.trim() && centavos(cesta.orcamento) === null) {
+		return {
+			campo: "orcamento",
+			mensagem: "Informe um orçamento válido, como 50,00.",
+		};
+	}
+	return null;
+}
+
+function LinhaItem({
+	item,
+	alterar,
+	remover,
+	pendencia,
+}: {
+	item: Item;
+	alterar: (patch: Partial<Item>) => void;
+	remover: () => void;
+	pendencia: Pendencia | null;
+}) {
+	const [marcaAberta, abrirMarca] = useState(false);
+	const campoMarca = marcaAberta || item.regraMarca !== "livre";
+	const rotulo = item.nome || "novo item";
+
+	function acessibilidade(id: string) {
+		return pendencia?.campo === id && pendencia.mensagem
+			? { "aria-invalid": true as const, "aria-describedby": "pendencia" }
+			: {};
+	}
+
+	return (
+		<li className={estilos.item}>
+			<div className={estilos.linhaItem}>
+				<label className={estilos.campoProduto}>
+					Produto
+					<input
+						id={`nome-${item.id}`}
+						aria-label={`Produto: ${rotulo}`}
+						placeholder="Nome do produto"
+						list="catalogo-demo"
+						value={item.nome}
+						onChange={(evento) => alterar({ nome: evento.target.value })}
+						{...acessibilidade(`nome-${item.id}`)}
+					/>
+				</label>
+				<label>
+					Quantidade
+					<input
+						id={`quantidade-${item.id}`}
+						aria-label={`Quantidade: ${rotulo}`}
+						placeholder="Ex.: 2"
+						inputMode="decimal"
+						value={item.quantidade}
+						onChange={(evento) => alterar({ quantidade: evento.target.value })}
+						{...acessibilidade(`quantidade-${item.id}`)}
+					/>
+				</label>
+				<label>
+					Unidade
+					<select
+						aria-label={`Unidade: ${rotulo}`}
+						value={item.unidade}
+						onChange={(evento) =>
+							alterar({ unidade: evento.target.value as Unidade | "" })
+						}
+					>
+						<option value="">Selecione</option>
+						<option value="kg">kg</option>
+						<option value="g">g</option>
+						<option value="L">L</option>
+						<option value="mL">mL</option>
+						<option value="un">un.</option>
+					</select>
+				</label>
+			</div>
+			{campoMarca && (
+				<div className={estilos.linhaMarca}>
+					<label>
+						Preferência de marca
+						<select
+							aria-label={`Regra de marca: ${rotulo}`}
+							value={item.regraMarca}
+							onChange={(evento) =>
+								alterar({ regraMarca: evento.target.value as RegraMarca })
+							}
+						>
+							<option value="livre">Qualquer marca</option>
+							<option value="preferida">Marca preferida</option>
+							<option value="obrigatoria">Marca obrigatória</option>
+						</select>
+					</label>
+					{item.regraMarca !== "livre" && (
+						<label>
+							Nome da marca
+							<input
+								id={`marca-${item.id}`}
+								aria-label={`Marca: ${rotulo}`}
+								value={item.marca}
+								onChange={(evento) => alterar({ marca: evento.target.value })}
+								{...acessibilidade(`marca-${item.id}`)}
+							/>
+						</label>
+					)}
+				</div>
+			)}
+			<div className={estilos.acoesItem}>
+				{!campoMarca && (
+					<button
+						type="button"
+						className={estilos.marcaBotao}
+						onClick={() => abrirMarca(true)}
+					>
+						Definir marca
+					</button>
+				)}
+				<button
+					type="button"
+					aria-label={`Remover ${rotulo}`}
+					className={estilos.remover}
+					onClick={remover}
+				>
+					Remover
+				</button>
+			</div>
+		</li>
+	);
+}
+
+function Condicoes({
+	cesta,
+	alterar,
+	pendencia,
+}: {
+	cesta: Cesta;
+	alterar: (patch: Partial<Cesta>) => void;
+	pendencia: Pendencia | null;
+}) {
+	return (
+		<details
+			id="condicoes-cesta"
+			className={estilos.condicoes}
+			open={
+				["orcamento", "deslocamento", "cidade-cesta"].includes(pendencia?.campo ?? "")
+					? true
+					: undefined
+			}
+		>
+			<summary>
+				Condições da compra{" "}
+				<span>{cesta.limite === 1 ? "1 loja" : "Até 2 lojas"}</span>
+			</summary>
+			<div className={estilos.camposCondicoes}>
+				<label>
+					Cidade
+					<select
+						id="cidade-cesta"
+						value={cesta.cidade ?? ""}
+						onChange={(evento) =>
+							alterar({ cidade: (evento.target.value || null) as Cidade | null })
+						}
+					>
+						<option value="">Selecione</option>
+						{cidades.map((cidade) => (
+							<option value={cidade} key={cidade}>{cidade}</option>
+						))}
+					</select>
+				</label>
+				<label>
+					Limite de lojas
+					<select
+						id="limite-lojas"
+						value={cesta.limite}
+						onChange={(evento) =>
+							alterar({ limite: Number(evento.target.value) as 1 | 2 })
+						}
+					>
+						<option value={1}>Só uma loja</option>
+						<option value={2}>Até duas lojas</option>
+					</select>
+				</label>
+				<label>
+					Orçamento (R$)
+					<input
+						id="orcamento"
+						inputMode="decimal"
+						placeholder="Opcional"
+						value={cesta.orcamento}
+						aria-invalid={pendencia?.campo === "orcamento"}
+						onChange={(evento) => alterar({ orcamento: evento.target.value })}
+					/>
+				</label>
+				{cesta.limite === 2 && (
+					<label>
+						Deslocamento extra (R$)
+						<input
+							id="deslocamento"
+							inputMode="decimal"
+							placeholder="Se souber"
+							value={cesta.deslocamento}
+							aria-invalid={pendencia?.campo === "deslocamento"}
+							onChange={(evento) =>
+								alterar({ deslocamento: evento.target.value })
+							}
+						/>
+					</label>
+				)}
+			</div>
+		</details>
+	);
+}
+
+type ConteudoMensagem =
+	| {
+			papel: "pessoa" | "assistente";
+			texto: string;
+	  }
+	| {
+			papel: "resultado";
+			resultado: Resultado;
+			versao: number;
+	  };
+type Mensagem = ConteudoMensagem & { id: number };
+
+export function App() {
+	const [cesta, setCesta] = useState<Cesta>(inicial);
+	const [mensagem, setMensagem] = useState("");
+	const [pendencia, setPendencia] = useState<Pendencia | null>(null);
+	const [conversa, setConversa] = useState<Mensagem[]>([]);
+	const [versao, setVersao] = useState(0);
+	const [falha, setFalha] = useState(false);
+	const [consultando, setConsultando] = useState(false);
+	const [cestaAberta, setCestaAberta] = useState(false);
+	const proximoId = useRef(1);
+	const proximaMensagem = useRef(1);
+	const revisao = useRef(0);
+
+	const modal = useRef<HTMLDialogElement>(null);
+	const entrada = useRef<HTMLTextAreaElement>(null);
+	const ultimaMensagem = useRef<HTMLLIElement>(null);
+
+	useEffect(() => {
+		if (conversa.length)
+			ultimaMensagem.current?.scrollIntoView({ block: "start" });
+	}, [conversa]);
+
+	useEffect(() => {
+		if (pendencia && modal.current?.open) {
+			document.getElementById(pendencia.campo)?.focus();
+		}
+	}, [pendencia]);
+
+	function abrirCesta() {
+		modal.current?.showModal();
+		setCestaAberta(true);
+		if (pendencia) document.getElementById(pendencia.campo)?.focus();
+	}
+
+	function anexar(...itens: ConteudoMensagem[]) {
+		const mensagens = itens.map((item) => ({
+			...item,
+			id: proximaMensagem.current++,
+		}));
+		setConversa((atual) => [...atual, ...mensagens]);
+	}
+
+	function responder(texto: string) {
+		anexar({ papel: "assistente", texto });
+	}
+
+	function alterar(patch: Partial<Cesta>) {
+		revisao.current++;
+		setCesta((atual) => ({ ...atual, ...patch }));
+		setPendencia(null);
+		setVersao((atual) => atual + 1);
+		setFalha(false);
+		setConsultando(false);
+	}
+
+	function escolherSugestao(sugestao: (typeof sugestoes)[number]) {
+		alterar(sugestao.condicoes);
+		setMensagem(sugestao.lista);
+		entrada.current?.focus({ preventScroll: true });
+	}
+
+	function editarCondicao(campo: string) {
+		abrirCesta();
+		const condicoes = document.getElementById("condicoes-cesta");
+		if (condicoes instanceof HTMLDetailsElement) condicoes.open = true;
+		document.getElementById(campo)?.focus();
+	}
+
+	function adicionar(evento: FormEvent<HTMLFormElement>) {
+		evento.preventDefault();
+		const texto = mensagem.trim();
+		if (!texto || consultando) return;
+		setMensagem("");
+		void comparar(texto);
+	}
+
+	function adicionarManual() {
+		const id = proximoId.current++;
+		alterar({
+			itens: [
+				...cesta.itens,
+				{
+					id,
+					nome: "",
+					quantidade: "",
+					unidade: "",
+					marca: "",
+					regraMarca: "livre",
+				},
+			],
+		});
+		setPendencia({ campo: `nome-${id}`, mensagem: "" });
+	}
+
+	async function comparar(texto?: string) {
+		if (consultando) return;
+		if (texto) anexar({ papel: "pessoa", texto });
+		if (!texto && cesta.itens.length === 0) {
+			responder(
+				"A cesta está vazia. Escreva o que você quer comprar primeiro.",
+			);
+			return;
+		}
+		const problema = texto ? null : verificar(cesta);
+		if (problema) {
+			setPendencia(problema);
+			if (!modal.current?.open) {
+				responder(`${problema.mensagem} Abra a cesta para ajustar.`);
+			}
+			return;
+		}
+		modal.current?.close();
+		entrada.current?.focus({ preventScroll: true });
+		const requisicao = ++revisao.current;
+		setFalha(false);
+		setConsultando(true);
+		try {
+			const turno = await consultar(cesta, texto);
+			if (requisicao !== revisao.current) return;
+			const nova = texto
+				? receberCesta(turno.cesta, () => proximoId.current++)
+				: cesta;
+			const versaoAtual = texto ? versao + 1 : versao;
+			if (texto) {
+				setCesta(nova);
+				setVersao(versaoAtual);
+			}
+			if (turno.resultado) {
+				anexar({
+					papel: "resultado",
+					resultado: receberResultado(turno.resultado, nova),
+					versao: versaoAtual,
+				});
+			} else {
+				responder(turno.resposta);
+			}
+		} catch (erro) {
+			console.error("Falha ao consultar o serviço de cesta.", {
+				cidade: cesta.cidade,
+				erro,
+			});
+			if (requisicao === revisao.current) {
+				setFalha(true);
+				if (texto) setMensagem(texto);
+				responder("Não consegui comparar agora. Sua cesta foi preservada.");
+			}
+		} finally {
+			if (requisicao === revisao.current) setConsultando(false);
+		}
+	}
+
+	const vazia = cesta.itens.length === 0;
+	const inicio = conversa.length === 0;
+	const orcamento = centavos(cesta.orcamento);
+	const deslocamento = centavos(cesta.deslocamento);
+	const acaoComparar = consultando
+		? "Comparando…"
+		: falha
+			? "Tentar novamente"
+			: "Ver onde comprar";
+
+	return (
+		<div className={estilos.app} data-inicio={inicio}>
+			<header className={estilos.cabecalho}>
+				<div className={estilos.identidade}>
+					<span className={estilos.marca} aria-hidden="true" />
+					<div>
+						<span>A Segunda Parada</span>
+						<p className={estilos.subtituloMarca}>
+							Planejador de compras · Sul da Bahia
+						</p>
+					</div>
+				</div>
+				<fieldset className={estilos.controlesTopo}>
+					<legend className={estilos.somenteLeitor}>Cidade da compra</legend>
+					{cidades.map((cidade) => (
+						<label className={estilos.opcaoCidade} key={cidade}>
+							<input
+								className={estilos.somenteLeitor}
+								type="radio"
+								name="cidade"
+								value={cidade}
+								checked={cesta.cidade === cidade}
+								onChange={() => alterar({ cidade })}
+							/>
+							<span>{cidade}</span>
+						</label>
+					))}
+				</fieldset>
+				<button
+					type="button"
+					className={estilos.botaoCesta}
+					aria-haspopup="dialog"
+					aria-controls="modal-cesta"
+					aria-label={`Abrir cesta: ${cesta.itens.length} ${cesta.itens.length === 1 ? "item" : "itens"}`}
+					onClick={abrirCesta}
+				>
+					<span className={estilos.iconeCesta} aria-hidden="true" />
+					<span
+						key={cesta.itens.length}
+						className={estilos.contagemCesta}
+						data-com-itens={!vazia}
+						aria-hidden="true"
+					>
+						{cesta.itens.length}
+					</span>
+				</button>
+			</header>
+
+			<main className={estilos.principal}>
+				<div className={estilos.editor}>
+					{inicio ? (
+						<section
+							className={estilos.inicioCentral}
+							aria-labelledby="titulo-inicio"
+						>
+							<header className={estilos.abertura}>
+								<span
+									className={`${estilos.marca} ${estilos.marcaInicio}`}
+									aria-hidden="true"
+								>
+									<span className={estilos.iconeCesta} />
+								</span>
+								<p>O que você quer comprar?</p>
+								<h1 id="titulo-inicio">O que você precisa comprar?</h1>
+							</header>
+							{vazia && (
+								<ul
+									className={estilos.sugestoes}
+									aria-label="Sugestões para a sua lista"
+								>
+									{sugestoes.map((sugestao) => (
+										<li key={sugestao.titulo}>
+											<button
+												type="button"
+												className={estilos.sugestao}
+												onClick={() => escolherSugestao(sugestao)}
+											>
+												<strong>{sugestao.titulo}</strong>
+												<span>{sugestao.detalhe}</span>
+											</button>
+										</li>
+									))}
+								</ul>
+							)}
+						</section>
+					) : (
+						<>
+							<h1 className={estilos.somenteLeitor}>
+								Conversa sobre sua compra
+							</h1>
+							<ol
+								className={estilos.conversa}
+								aria-label="Conversa sobre sua compra"
+								aria-live="polite"
+							>
+								{conversa.map((item, indice) => (
+									<li
+										key={item.id}
+										ref={
+											indice === conversa.length - 1
+												? ultimaMensagem
+												: undefined
+										}
+										className={
+											item.papel === "pessoa"
+												? estilos.mensagemPessoa
+												: estilos.mensagemAssistente
+										}
+									>
+										{item.papel === "resultado" ? (
+											<ResultadoCompra
+												resultado={item.resultado}
+												historico={item.versao !== versao}
+											/>
+										) : (
+											<div className={estilos.balao}>
+												<p className={estilos.autorMensagem}>
+													{item.papel === "pessoa"
+														? "Você"
+														: "A Segunda Parada"}
+												</p>
+												<p>{item.texto}</p>
+											</div>
+										)}
+									</li>
+								))}
+							</ol>
+						</>
+					)}
+
+					<div
+						className={
+							inicio ? estilos.compositorInicial : estilos.compositorFixo
+						}
+					>
+						<form
+							className={estilos.compositor}
+							data-inicio={inicio}
+							onSubmit={adicionar}
+						>
+							<label htmlFor="lista" className={estilos.somenteLeitor}>
+								Escreva sua lista de compras
+							</label>
+							<textarea
+								id="lista"
+								ref={entrada}
+								value={mensagem}
+								rows={1}
+								placeholder={
+									inicio
+										? "Escreva sua lista como você fala no dia a dia (ex.: 2 L de leite, 1 kg de feijão...)"
+										: "Adicione mais itens à conversa"
+								}
+								onChange={(evento) => setMensagem(evento.target.value)}
+							/>
+							<div className={estilos.acoesCompositor}>
+								{inicio && (
+									<fieldset className={estilos.atalhosCompra}>
+										<legend className={estilos.somenteLeitor}>
+											Condições da compra
+										</legend>
+										<button
+											type="button"
+											onClick={() => editarCondicao("limite-lojas")}
+										>
+											{cesta.limite === 1 ? "1 loja" : "Até 2 lojas"}
+										</button>
+										<button
+											type="button"
+											onClick={() => editarCondicao("orcamento")}
+										>
+											{orcamento === null
+												? "Orçamento"
+												: `Orçamento ${reais(orcamento)}`}
+										</button>
+										{cesta.limite === 2 && (
+											<button
+												type="button"
+												onClick={() => editarCondicao("deslocamento")}
+											>
+												{deslocamento === null
+													? "2ª parada"
+													: `2ª parada ${reais(deslocamento)}`}
+											</button>
+										)}
+									</fieldset>
+								)}
+								{!vazia && (
+									<button
+										type="button"
+										className={
+											mensagem.trim() ? estilos.secundario : estilos.primario
+										}
+										disabled={consultando}
+										onClick={() => void comparar()}
+									>
+										{acaoComparar}
+									</button>
+								)}
+								<button
+									type="submit"
+									className={estilos.primario}
+									disabled={!mensagem.trim() || consultando}
+								>
+									{inicio ? "Montar cesta" : "Enviar"}
+								</button>
+							</div>
+						</form>
+						{inicio && (
+							<p className={estilos.notaInicial}>
+								As cidades são comparadas separadamente.
+							</p>
+						)}
+					</div>
+				</div>
+			</main>
+
+			<dialog
+				id="modal-cesta"
+				ref={modal}
+				className={estilos.modalCesta}
+				aria-labelledby="titulo-cesta"
+				onClose={() => {
+					if (!modal.current?.open) setCestaAberta(false);
+				}}
+			>
+				<section className={estilos.cesta}>
+					<header className={estilos.cabecalhoCesta}>
+						<div>
+							<h2 id="titulo-cesta">Sua cesta</h2>
+							<p className={estilos.metadado}>
+								{cesta.itens.length}{" "}
+								{cesta.itens.length === 1 ? "item" : "itens"} ·{" "}
+								{cesta.cidade ?? "Cidade não definida"}
+							</p>
+						</div>
+						<button
+							type="button"
+							className={estilos.fecharCesta}
+							aria-label="Fechar cesta"
+							onClick={() => modal.current?.close()}
+						>
+							<span aria-hidden="true">×</span>
+						</button>
+					</header>
+					<div className={estilos.corpoCesta}>
+						<section
+							className={estilos.edicaoCesta}
+							aria-label="Ajustar itens e condições"
+						>
+							{vazia ? (
+								<p className={estilos.metadado}>Ainda não há itens na cesta.</p>
+							) : (
+								<ul className={estilos.itens}>
+									{cesta.itens.map((item) => (
+										<LinhaItem
+											key={item.id}
+											item={item}
+											pendencia={pendencia}
+											alterar={(patch) =>
+												alterar({
+													itens: cesta.itens.map((atual) =>
+														atual.id === item.id
+															? { ...atual, ...patch }
+															: atual,
+													),
+												})
+											}
+											remover={() =>
+												alterar({
+													itens: cesta.itens.filter(
+														(atual) => atual.id !== item.id,
+													),
+												})
+											}
+										/>
+									))}
+								</ul>
+							)}
+							<datalist id="catalogo-demo">
+								{nomesProdutos.map((nome) => (
+									<option key={nome} value={nome} />
+								))}
+							</datalist>
+							<button
+								className={estilos.textoBotao}
+								type="button"
+								onClick={adicionarManual}
+							>
+								Adicionar item manualmente
+							</button>
+							<Condicoes
+								cesta={cesta}
+								alterar={alterar}
+								pendencia={pendencia}
+							/>
+							{pendencia?.mensagem && (
+								<p className={estilos.aviso} id="pendencia" role="alert">
+									{pendencia.mensagem}
+								</p>
+							)}
+						</section>
+						{cestaAberta && (
+							<PreviaCesta
+								cesta={cesta}
+								problema={verificar(cesta)?.mensagem}
+								definirDeslocamento={(valor) =>
+									alterar({ deslocamento: valor })
+								}
+							/>
+						)}
+					</div>
+					<footer className={estilos.acoesComparar}>
+						<button
+							className={estilos.primario}
+							type="button"
+							disabled={vazia || consultando}
+							onClick={() => void comparar()}
+						>
+							{consultando ? "Comparando…" : "Mostrar comparação no chat"}
+						</button>
+					</footer>
+				</section>
+			</dialog>
+		</div>
+	);
+}

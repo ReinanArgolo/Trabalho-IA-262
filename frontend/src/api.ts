@@ -1,0 +1,188 @@
+import {
+	type Cesta,
+	centavos,
+	type Cidade,
+	type Item,
+	type Plano,
+	type RegraMarca,
+	type Resultado,
+	type Unidade,
+} from "./cesta";
+
+type ItemServidor = {
+	produto: string;
+	quantidade: string | null;
+	unidade: Unidade | null;
+	marca: string | null;
+	regra_marca: RegraMarca | null;
+	variante: string | null;
+	gtin: string | null;
+};
+
+type CestaServidor = {
+	cidade: Cidade | null;
+	itens: ItemServidor[];
+	orcamento_centavos: number | null;
+	taxa_centavos: number | null;
+	limite_filiais: 1 | 2;
+};
+
+type CompraServidor = {
+	produto: string;
+	marca: string;
+	quantidade: string | number;
+	unidade: Unidade;
+	embalagens: number;
+	preco_centavos: number;
+	subtotal_centavos: number;
+	filial: string;
+	endereco?: string;
+	fonte?: string;
+	observado_em?: string;
+	lote_id?: string;
+	registro_csv?: number;
+};
+
+type PlanoServidor = {
+	subtotal_centavos: number;
+	taxa_centavos: number | null;
+	total_centavos: number | null;
+	compras: CompraServidor[];
+};
+
+type ResultadoServidor = {
+	cidade: Cidade;
+	origem: {
+		lote_id: string | null;
+		tipo: "real" | "simulado";
+		fonte: string | null;
+		data: string | null;
+		observacoes_sem_catalogo: number;
+	};
+	planos: Partial<Record<"1" | "2", PlanoServidor>>;
+	sem_oferta: { produto: string }[];
+	cobertura: { filial: string; endereco: string; faltantes: { produto: string }[] }[];
+	ajuste?: {
+		status: string;
+		plano: { total_centavos: number; trocas: { produto: string; de: string; para: string }[] } | null;
+		excesso_minimo_centavos?: number;
+		alternativa_condicional: { taxa_maxima_centavos: number } | null;
+	};
+};
+
+type Turno = {
+	cesta: CestaServidor;
+	resposta: string;
+	pendencia: string | null;
+	resultado: ResultadoServidor | null;
+};
+
+function serializar(cesta: Cesta) {
+	return {
+		cidade: cesta.cidade,
+		itens: cesta.itens.filter((item) => item.nome.trim()).map((item) => ({
+			produto: item.nome.trim(),
+			quantidade: item.quantidade.trim() || null,
+			unidade: item.unidade || null,
+			marca: item.regraMarca === "livre" ? null : item.marca.trim() || null,
+			regra_marca: item.regraMarca,
+			variante: item.variante || null,
+			gtin: item.gtin || null,
+		})),
+		orcamento_centavos: centavos(cesta.orcamento),
+		taxa_centavos: centavos(cesta.deslocamento),
+		limite_filiais: cesta.limite,
+	};
+}
+
+const decimal = (valor: number | null) =>
+	valor === null ? "" : (valor / 100).toFixed(2).replace(".", ",");
+
+export function receberCesta(cesta: CestaServidor, novoId: () => number): Cesta {
+	return {
+		cidade: cesta.cidade,
+		itens: cesta.itens.map((item): Item => ({
+			id: novoId(),
+			nome: item.produto,
+			quantidade: item.quantidade ?? "",
+			unidade: item.unidade ?? "",
+			marca: item.marca ?? "",
+			regraMarca: item.regra_marca ?? (item.marca ? "obrigatoria" : "livre"),
+			variante: item.variante ?? undefined,
+			gtin: item.gtin ?? undefined,
+		})),
+		limite: cesta.limite_filiais,
+		deslocamento: decimal(cesta.taxa_centavos),
+		orcamento: decimal(cesta.orcamento_centavos),
+	};
+}
+
+const filial = (nome: string, endereco?: string) =>
+	endereco ? `${nome} — ${endereco}` : nome;
+
+export function receberResultado(dados: ResultadoServidor, cesta: Cesta): Resultado {
+	const planos: Plano[] = [];
+	for (const lojas of [1, 2] as const) {
+		const plano = dados.planos[lojas];
+		if (!plano) continue;
+		planos.push({
+			lojas,
+			produtos: plano.subtotal_centavos,
+			deslocamento: plano.taxa_centavos,
+			total: plano.total_centavos,
+			linhas: plano.compras.map((compra, indice) => {
+				const item = cesta.itens[indice];
+				return {
+					itemId: item.id,
+					produto: compra.produto,
+					marca: compra.marca,
+					solicitado: `${item.quantidade} ${item.unidade}`,
+					embalagem: `${compra.quantidade} ${compra.unidade}`,
+					embalagens: compra.embalagens,
+					preco: compra.preco_centavos,
+					subtotal: compra.subtotal_centavos,
+					filial: filial(compra.filial, compra.endereco),
+					fonte: compra.fonte ?? dados.origem.fonte,
+					data: compra.observado_em ?? dados.origem.data,
+					registro: compra.registro_csv,
+					lote: compra.lote_id ?? dados.origem.lote_id,
+				};
+			}),
+		});
+	}
+	return {
+		cidade: dados.cidade,
+		lote: dados.origem.lote_id,
+		data: dados.origem.data,
+		tipo: dados.origem.tipo,
+		semCatalogo: dados.origem.observacoes_sem_catalogo,
+		planos,
+		faltantes: dados.sem_oferta.map(({ produto }, indice) => ({
+			itemId: indice,
+			nome: produto,
+			motivo: "Sem preço compatível no lote consultado.",
+		})),
+		porFilial: dados.cobertura.map((linha) => ({
+			filial: filial(linha.filial, linha.endereco),
+			faltantes: linha.faltantes.map(({ produto }) => produto),
+		})),
+		orcamento: centavos(cesta.orcamento),
+		ajuste: dados.ajuste,
+	};
+}
+
+export async function consultar(
+	cesta: Cesta,
+	mensagem?: string,
+	signal?: AbortSignal,
+): Promise<Turno> {
+	const dados = serializar(cesta);
+	const resposta = await fetch(mensagem ? "/api/chat" : "/api/comparar", {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify(mensagem ? { cesta: dados, mensagem } : dados),
+		signal,
+	});
+	if (!resposta.ok) throw new Error(`Falha na consulta (HTTP ${resposta.status}).`);
+	return resposta.json();
+}
