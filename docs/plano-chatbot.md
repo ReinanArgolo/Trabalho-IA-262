@@ -15,20 +15,21 @@ Essa não é a resposta principal. O [plano de coleta](plano-coleta.md) continua
 
 ## Conversa e responsabilidades
 
-1. **LLM interpreta.** Extrai itens, quantidades, unidade, cidade, orçamento,
-   marcas e limite de lojas. Uma nova mensagem vira uma alteração explícita
-   no estado. Não pede de novo o que já sabe e não inventa o que falta.
+1. **Gemini interpreta a alteração.** Extrai itens, quantidades,
+   unidade, cidade, orçamento, marcas e limite de lojas. Se faltar um dado
+   necessário, faz uma pergunta em vez de inventar um valor.
 2. **Agente mantém o estado.** Guarda a lista e as restrições. “Só posso ir a
    um mercado” muda o limite; “agora são R$ 7 de deslocamento” muda o custo
    extra; nenhuma das duas mensagens refaz a coleta nem reinicia a cesta.
 3. **Python calcula.** Consulta preços compatíveis, testa planos e calcula
    centavos e quantidades de embalagens inteiras. O LLM não improvisa preço,
    filial, total, economia ou substituição.
-4. **Chatbot devolve o plano.** Mostra produto e marca, quantidade solicitada
-   e comprada, filial, preço observado e subtotal; informa lote, data e
-   fonte. Compara uma loja com duas, separando o subtotal de produtos do
-   deslocamento. Se não houver cestas completas, mostra os itens faltantes
-   por filial, sem ordenar totais parciais como se fossem comparáveis.
+4. **Python apresenta o resultado em português.** Usa a saída estruturada do
+   motor, sem inferir valores ou preços. O chatbot mostra produto e
+   marca, quantidade solicitada e comprada, filial, preço observado, subtotal,
+   lote, data e fonte. Separa o custo dos produtos do deslocamento. Se não
+   houver cestas completas, mostra os itens faltantes por filial, sem ordenar
+   totais parciais como se fossem comparáveis.
 
 No exemplo “queria achar leite, feijão, macarrão e peito de frango em
 Itabuna”, a intenção é **comparar a compra em Itabuna**, não abrir quatro
@@ -43,6 +44,20 @@ Se um item não estiver na base, informar a lacuna. Pode-se mostrar uma
 estimativa parcial claramente identificada, mas não declarar vencedor para
 a cesta completa. Oferecer nova busca quando fizer sentido, sem transformar
 uma falta de dados em outra intenção automaticamente.
+
+### Integração: um turno no LangGraph
+
+O Gemini devolve somente a alteração estruturada da última mensagem. O
+[grafo](../segunda_parada/sessao.py) aplica a alteração, valida o estado, pede
+esclarecimento ou chama o motor. A resposta e os preços são formatados pelo
+Python, sem segunda chamada ao Gemini. O modelo não executa SQL nem dispara
+coleta.
+
+O terminal mantém a cesta na sessão. A API recebe e devolve a cesta
+estruturada a cada turno; a interface retém esse estado entre mensagens.
+Edições manuais pulam a interpretação e usam os mesmos nós de validação e
+cálculo. A fonte dos preços é escolhida no backend: cenário simulado ou lote
+real catalogado no Neon.
 
 ## Dados da primeira entrega
 
@@ -68,7 +83,7 @@ uma falta de dados em outra intenção automaticamente.
 |---|---|---|
 | **1. Motor de cesta** | Python com entrada estruturada e base simulada; busca de custo uniforme para uma ou duas filiais. Cada transição aloca um item inteiro a uma filial e soma o preço das embalagens necessárias; incluir a taxa uma vez ao entrar na segunda filial. | Conferir por enumeração de lojas, pares e atribuições de itens; não misturar municípios nem comparar total parcial com completo. |
 | **2. Trocas para caber no orçamento** | Fixar as marcas obrigatórias. Quando houver marca preferida que possa ser trocada, a busca em largura testa primeiro zero trocas, depois uma, depois duas, reotimizando o plano em cada alternativa. | A primeira camada que cabe no orçamento usa o menor número de trocas. Se não houver solução, informar a lacuna. Item sem preferência prévia não conta como troca. |
-| **3. Conversa conectada ao motor** | Trocar a intenção principal de “solicitar busca” por “montar ou atualizar cesta”. O código mantém o estado e o LLM interpreta somente a alteração pedida. | O exemplo do usuário leva a esclarecer quantidades ou a mostrar o cálculo. Alterar só o limite de lojas ou a taxa muda o resultado sem perder as demais condições. |
+| **3. Conversa conectada ao motor** | Trocar a intenção principal de “solicitar busca” por “montar ou atualizar cesta”. O Gemini descreve a alteração; o grafo mantém o estado e executa o cálculo. | Alterar só o limite de lojas ou a taxa recalcula sem perder as demais condições. A resposta deve conferir com o resultado registrado da ferramenta. |
 | **4. Base auditada e consultas reais** | Ler do Neon só observações elegíveis por cidade e lote. A coleta fica separada da resposta e só entra no cálculo após revisão. | Cada linha de compra é rastreável. O sistema apresenta cobertura parcial quando não consegue fechar a lista e identifica a origem real ou simulada. |
 | **5. Aprendizagem** | ID3 para correspondência de descrições sem GTIN, com pares rotulados e produtos de teste separados. K-Means por categoria e semana para demonstração e, se houver histórico suficiente, análise dos perfis reais. | Não usar ID3 ou K-Means para preencher preços ausentes. Separar demonstração com dados simulados de conclusões sobre lojas reais. |
 

@@ -91,50 +91,24 @@ acompanhando a mesma solicitação.
    embalagem e variante e vincular observações por GTIN exato quando disponível.
    Casos ambíguos ficam sem vínculo até revisão. Depois disso, calcular a cesta.
 
-## Chatbot com LLM
+## Fluxo opcional de pedidos
 
-Neste protótipo, o terminal é só o canal da conversa. O **LLM no Ollama**
-interpreta mensagens em português e produz uma resposta estruturada com
-intenção, município, produtos e restrições. O backend aplica as regras:
-valida a cidade, recupera marca já informada e decide se registra ou
-reaproveita uma solicitação. O modelo não recebe ferramentas para acessar
-o banco, executar o coletor ou aplicar mudanças no código.
-
-Com o serviço Ollama ativo, prepare o modelo (se ainda não estiver instalado)
-e abra o chatbot:
+O chatbot padrão monta e compara a cesta, como descrito no
+[README](../README.md#executar-o-chatbot). Para experimentar separadamente
+a classificação de pedidos de coleta, use:
 
 ```bash
-ollama pull llama3
-python -m segunda_parada.chatbot
+python -m segunda_parada.chatbot --pedidos
 ```
 
-O padrão é `llama3` em `http://127.0.0.1:11434`. Para escolher outro modelo
-instalado ou apontar para um servidor Ollama da equipe, use `--modelo` ou
-`--ollama-url` (também há `OLLAMA_MODEL` e `OLLAMA_HOST`). O serviço recebe
-a mensagem e até seis turnos anteriores. Se for hospedá-lo, mantenha o
-endpoint acessível ao backend, não como a interface pública do chatbot.
-Para esta etapa não é necessário contratar uma API.
+Nesse modo opcional, o Gemini interpreta intenções de busca e o backend
+registra ou reaproveita a solicitação. O modelo não recebe acesso ao banco,
+não dispara coleta e não modifica o código. A API do Google recebe a
+mensagem, até seis turnos anteriores e os nomes dos produtos do piloto.
+A chave é usada para autenticar e a conexão do Neon nunca é enviada ao modelo.
 
-Experimente mensagens em linguagem natural:
-
-```text
-Em Itabuna, quero ver preços de arroz branco e café de 500 g da marca Pilão.
-Pode procurar o café da mesma marca?
-Me mostra os pedidos que já fiz.
-Quero adicionar biscoito à lista.
-Podemos buscar banana a granel em Ilhéus?
-sair
-```
-
-A lista de nomes usada na extração está em
-[`produtos_piloto.json`](../segunda_parada/produtos_piloto.json). O
-[adaptador Ollama](../segunda_parada/llm.py) valida a estrutura antes de enviar
-qualquer intenção ao [módulo de pedidos](../segunda_parada/pedidos.py). Uma
-busca por GTIN só usa um código que apareça em mensagem do usuário; um código
-gerado sem essa evidência é descartado e o ajuste fica no registro da sessão.
-
-Por enquanto, os pedidos ficam na sessão. O registro JSONL em
-`output/chatbot/` guarda modelo, mensagem, interpretação, decisão e resposta.
-Não há leitura de preços, coleta disparada, persistência no Neon ou cálculo
-de cestas. Para a próxima etapa, uma interface web pode reutilizar a mesma
-camada de interpretação e decisão, enquanto o backend conecta a fila ao coletor.
+O [adaptador Gemini](../segunda_parada/llm.py) valida a estrutura antes de passar
+ao [módulo de pedidos](../segunda_parada/pedidos.py). Um GTIN exato precisa
+aparecer em mensagem do usuário. O registro JSONL em `output/chatbot/`
+guarda modelo, mensagem, interpretação, decisão e resposta. Os pedidos
+ficam na sessão; não representam preços observados nem coleta concluída.
