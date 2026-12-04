@@ -56,3 +56,21 @@ class CestaTest(unittest.TestCase):
         resultado = comparar_cesta(**self.dados)
         self.assertFalse(resultado["planos"])
         self.assertEqual(resultado["sem_oferta"], self.dados["itens"][:1])
+
+    def test_mesmo_nome_nao_funde_filiais_distintas(self):
+        """Separe duas lojas homônimas pelo ID, não pelo rótulo exibido."""
+        leite, feijao = self.dados["itens"][:2]
+        lote = self.dados["lote"]
+        ofertas = lote["ofertas"]
+        lote["ofertas"] = [
+            {**oferta, "filial": "Mercado", "filial_id": indice + 1}
+            for indice, oferta in enumerate(
+                next(o for o in ofertas if o["produto"] == item["produto"])
+                for item in (leite, feijao)
+            )
+        ]
+        dados = {"itens": [leite, feijao], "lote": lote, "cidade": "Itabuna"}
+        self.assertFalse(comparar_cesta(**dados, limite_filiais=1)["planos"])
+        planos = comparar_cesta(**dados, taxa_centavos=700)["planos"]
+        self.assertEqual(set(planos), {2})
+        self.assertEqual({compra["filial_id"] for compra in planos[2]["compras"]}, {1, 2})

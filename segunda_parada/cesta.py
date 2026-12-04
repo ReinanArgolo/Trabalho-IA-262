@@ -6,9 +6,33 @@ import json
 from decimal import Decimal
 from itertools import combinations, count
 from pathlib import Path
+from unicodedata import normalize
 
 _UNIDADES = {"kg": ("g", 1000), "g": ("g", 1), "L": ("mL", 1000),
              "mL": ("mL", 1), "un": ("un", 1)}
+
+
+def chave_texto(texto: str) -> str:
+    """Padroniza grafia sem alterar o texto exibido ao usuário."""
+    return " ".join(normalize("NFKC", texto).casefold().split())
+
+
+def _identidade(oferta):
+    if oferta.get("filial_id") is not None:
+        return ("id", str(oferta["filial_id"]))
+    return ("legado", oferta["filial"], oferta.get("endereco", ""))
+
+
+def _compativel(item, oferta, campo):
+    desejado = item.get(campo)
+    observado = oferta.get(campo)
+    if not desejado:
+        return True
+    if not observado:
+        return False
+    if campo == "gtin":
+        return desejado == observado
+    return chave_texto(desejado) == chave_texto(observado)
 
 
 def _medida(registro):
@@ -25,7 +49,7 @@ def _opcoes(item, ofertas):
     for oferta in ofertas:
         if item.get("aceita_troca") and not oferta.get("marca"):
             continue
-        if any(item.get(campo) and item[campo] != oferta.get(campo)
+        if any(not _compativel(item, oferta, campo)
                for campo in ("produto", "variante", "marca", "gtin")):
             continue
         tamanho, base = _medida(oferta)
@@ -62,11 +86,22 @@ def comparar_cesta(itens, lote, cidade, taxa_centavos=None, limite_filiais=2):
         raise ValueError("A taxa deve ser um inteiro não negativo em centavos.")
 
     ofertas = [oferta for oferta in lote["ofertas"] if oferta["cidade"] == cidade]
-    filiais = sorted({oferta["filial"] for oferta in ofertas})
+    filiais = {_identidade(oferta): oferta for oferta in ofertas}
     escolhas = [_opcoes(item, ofertas) for item in itens]
-    faltantes = {filial: [item for item, opcoes in zip(itens, escolhas)
-                          if all(opcao["filial"] != filial for opcao in opcoes)]
-                 for filial in filiais}
+    cobertura = [
+        {
+            "filial_id": oferta.get("filial_id"),
+            "filial": oferta["filial"],
+            "endereco": oferta.get("endereco", ""),
+            "faltantes": [item for item, opcoes in zip(itens, escolhas)
+                          if all(_identidade(opcao) != filial for opcao in opcoes)],
+        }
+        for filial, oferta in sorted(filiais.items())
+    ]
+    faltantes = {
+        " — ".join(filter(None, (linha["filial"], linha["endereco"]))): linha["faltantes"]
+        for linha in cobertura
+    }
 
     # Para o mesmo índice e conjunto de filiais, as escolhas futuras são idênticas.
     inicial = (0, frozenset())
@@ -94,7 +129,7 @@ def comparar_cesta(itens, lote, cidade, taxa_centavos=None, limite_filiais=2):
                 }
             continue
         for opcao in escolhas[indice]:
-            novas = usadas | {opcao["filial"]}
+            novas = usadas | {_identidade(opcao)}
             if len(novas) > limite_filiais:
                 continue
             adicional = (taxa_centavos or 0) if len(usadas) == 1 and len(novas) == 2 else 0
@@ -113,6 +148,7 @@ def comparar_cesta(itens, lote, cidade, taxa_centavos=None, limite_filiais=2):
     return {"origem": {k: lote[k] for k in ("lote_id", "tipo", "fonte", "data")},
             "cidade": cidade, "itens": itens, "taxa_centavos": taxa_centavos,
             "limite_filiais": limite_filiais, "planos": planos, "faltantes_por_filial": faltantes,
+            "cobertura": cobertura,
             "sem_oferta": [item for item, opcoes in zip(itens, escolhas) if not opcoes],
             "taxa_de_empate_centavos": empate}
 
@@ -151,7 +187,7 @@ def ajustar_orcamento(itens, lote, cidade, orcamento_centavos, taxa_centavos=Non
                 trocas = [
                     {"indice": i, "produto": itens[i]["produto"], "de": itens[i]["marca"],
                      "para": plano["compras"][i].get("marca")}
-                    for i in liberadas if itens[i]["marca"] != plano["compras"][i].get("marca")
+                    for i in liberadas if not _compativel(itens[i], plano["compras"][i], "marca")
                 ]
                 candidato = {**plano, "trocas": trocas}
                 total = plano["total_centavos"]
