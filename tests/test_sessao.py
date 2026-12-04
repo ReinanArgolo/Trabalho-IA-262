@@ -1,0 +1,103 @@
+"""Exercita o grafo e as rotas sem usar credenciais ou rede externa."""
+
+import unittest
+from unittest.mock import Mock
+
+from httpx import ASGITransport, AsyncClient
+
+from segunda_parada.api import criar_api
+from segunda_parada.precos import lote_simulado
+from segunda_parada.sessao import Alteracao, Cesta, criar_grafo
+
+
+class SessaoTest(unittest.IsolatedAsyncioTestCase):
+    """Confere as transições que preservam a cesta e não disparam coleta."""
+
+    def test_preserva_itens_e_recalcula_sem_eleger_cesta_incompleta(self):
+        """Complete cidade e quantidades em turnos separados e mantenha as lacunas."""
+        interpretacoes = [
+            {"acao": "atualizar", "itens": [{"produto": "café"}, {"produto": "pão"}]},
+            {"acao": "atualizar", "cidade": "Ilhéus"},
+            {"acao": "atualizar", "itens": [
+                {"produto": "café", "quantidade": "500", "unidade": "g"},
+                {"produto": "pão", "quantidade": "6", "unidade": "un"},
+            ]},
+            {"acao": "atualizar", "taxa_centavos": 700},
+            {"acao": "atualizar", "itens": [{"produto": "pão", "remover": True}]},
+            {"acao": "atualizar", "limite_filiais": 1},
+        ]
+        interpretar = Mock(side_effect=[Alteracao.model_validate(d) for d in interpretacoes])
+        precos = Mock(side_effect=lote_simulado)
+        grafo = criar_grafo(interpretar, precos)
+        turno = grafo.invoke({"cesta": Cesta(), "entrada": "Quero comprar café e pão"})
+        self.assertEqual(turno["resposta"].count("?"), 1)
+        turno = grafo.invoke({"cesta": turno["cesta"], "entrada": "Em Ilhéus"})
+        self.assertEqual([item.produto for item in turno["cesta"].itens], ["café", "pão"])
+        self.assertIn("café, pão", turno["resposta"])
+        precos.assert_not_called()
+
+        turno = grafo.invoke({"cesta": turno["cesta"], "entrada": "500 g de café e 6 pães"})
+        self.assertEqual(turno["resultado"]["planos"], {})
+        self.assertIn("Sem preço compatível: pão", turno["resposta"])
+        turno = grafo.invoke({"cesta": turno["cesta"], "entrada": "R$ 7 de deslocamento"})
+        self.assertEqual(turno["cesta"].taxa_centavos, 700)
+        self.assertEqual(len(turno["cesta"].itens), 2)
+        turno = grafo.invoke({"cesta": turno["cesta"], "entrada": "Retira o pão"})
+        self.assertEqual(turno["resultado"]["planos"][1]["total_centavos"], 1990)
+        turno = grafo.invoke({"cesta": turno["cesta"], "entrada": "Só um mercado"})
+        self.assertEqual(turno["cesta"].limite_filiais, 1)
+        self.assertEqual(turno["cesta"].taxa_centavos, 700)
+        self.assertEqual(interpretar.call_count, 6)
+        self.assertEqual(precos.call_count, 4)
+
+    async def test_api_compara_sem_gemini_e_fornece_proveniencia(self):
+        """Use o mesmo motor em uma cesta manual sem chamar o intérprete."""
+        interpretar = Mock()
+        transporte = ASGITransport(app=criar_api(lote_simulado, interpretar))
+        cliente = AsyncClient(transport=transporte, base_url="http://teste")
+        self.addAsyncCleanup(cliente.aclose)
+        resposta = await cliente.post("/api/comparar", json={
+            "cidade": "Itabuna", "taxa_centavos": 700, "itens": [
+                {"produto": "Leite integral UHT", "quantidade": "2", "unidade": "L"},
+                {"produto": "Feijão carioca", "quantidade": "1", "unidade": "kg"},
+                {"produto": "Macarrão", "quantidade": "500", "unidade": "g"},
+                {"produto": "Filé de peito de frango congelado", "quantidade": "1",
+                 "unidade": "kg"},
+            ],
+        })
+        self.assertEqual(resposta.status_code, 200, resposta.text)
+        resultado = resposta.json()["resultado"]
+        self.assertEqual(resultado["origem"]["tipo"], "simulado")
+        self.assertEqual(resultado["planos"]["1"]["total_centavos"], 4800)
+        self.assertEqual(resultado["planos"]["2"]["total_centavos"], 5200)
+        interpretar.assert_not_called()
+
+    def test_preserva_variante_explicita_quando_modelo_abrevia(self):
+        """Reconheça o subtipo dito no turno sem relaxar outros pedidos."""
+        alteracao = Alteracao(acao="atualizar", cidade="Itabuna", itens=[{
+            "produto": "peito de frango", "variante": "congelado",
+            "quantidade": "1", "unidade": "kg",
+        }])
+        grafo = criar_grafo(Mock(return_value=alteracao), lote_simulado)
+        turno = grafo.invoke({
+            "cesta": Cesta(), "entrada": "Quero 1 kg de filé de peito de frango congelado.",
+        })
+        self.assertEqual(turno["cesta"].itens[0].variante, "filé congelado")
+        self.assertEqual(turno["resultado"]["planos"][1]["total_centavos"], 2100)
+
+    async def test_api_chat_devolve_estado_para_o_proximo_turno(self):
+        """Propague a lista anterior na próxima mensagem sem sessão global."""
+        interpretar = Mock(side_effect=[
+            Alteracao(acao="atualizar", itens=[{"produto": "pão"}]),
+            Alteracao(acao="atualizar", cidade="Ilhéus"),
+        ])
+        transporte = ASGITransport(app=criar_api(lote_simulado, interpretar))
+        cliente = AsyncClient(transport=transporte, base_url="http://teste")
+        self.addAsyncCleanup(cliente.aclose)
+        primeira = await cliente.post("/api/chat", json={"cesta": {}, "mensagem": "Quero pão"})
+        self.assertEqual(primeira.status_code, 200, primeira.text)
+        segunda = await cliente.post("/api/chat", json={
+            "cesta": primeira.json()["cesta"], "mensagem": "Em Ilhéus",
+        })
+        self.assertEqual(segunda.status_code, 200, segunda.text)
+        self.assertIn("pão", segunda.json()["pendencia"])
