@@ -1,0 +1,250 @@
+{
+  "lote_id": "DEMO-001",
+  "tipo": "simulado",
+  "fonte": "Catálogo demonstrativo do projeto",
+  "data": "2026-12-01",
+  "ofertas": [
+    {
+      "cidade": "Itabuna",
+      "filial": "Mercado Beira Rio",
+      "filial_id": "demo-Itabuna-1",
+      "produto": "leite",
+      "variante": "integral UHT",
+      "marca": "Vila Clara",
+      "quantidade": 1,
+      "unidade": "L",
+      "preco_centavos": 600
+    },
+    {
+      "cidade": "Itabuna",
+      "filial": "Mercado Beira Rio",
+      "filial_id": "demo-Itabuna-1",
+      "produto": "feijão",
+      "variante": "carioca",
+      "marca": "Grão da Vila",
+      "quantidade": 1,
+      "unidade": "kg",
+      "preco_centavos": 900
+    },
+    {
+      "cidade": "Itabuna",
+      "filial": "Mercado Beira Rio",
+      "filial_id": "demo-Itabuna-1",
+      "produto": "macarrão",
+      "variante": "espaguete",
+      "marca": "Mesa Clara",
+      "quantidade": 500,
+      "unidade": "g",
+      "preco_centavos": 500
+    },
+    {
+      "cidade": "Itabuna",
+      "filial": "Mercado Beira Rio",
+      "filial_id": "demo-Itabuna-1",
+      "produto": "peito de frango",
+      "variante": "filé congelado",
+      "marca": "Monte Frio",
+      "quantidade": 1,
+      "unidade": "kg",
+      "preco_centavos": 2400
+    },
+    {
+      "cidade": "Itabuna",
+      "filial": "Mercado Beira Rio",
+      "filial_id": "demo-Itabuna-1",
+      "produto": "arroz",
+      "variante": "branco tipo 1",
+      "marca": "Grão da Vila",
+      "quantidade": 1,
+      "unidade": "kg",
+      "preco_centavos": 630
+    },
+    {
+      "cidade": "Itabuna",
+      "filial": "Mercado Beira Rio",
+      "filial_id": "demo-Itabuna-1",
+      "produto": "café",
+      "variante": "tradicional",
+      "marca": "Torra da Vila",
+      "quantidade": 500,
+      "unidade": "g",
+      "preco_centavos": 1900
+    },
+    {
+      "cidade": "Itabuna",
+      "filial": "Mercado Vila Sul",
+      "filial_id": "demo-Itabuna-2",
+      "produto": "leite",
+      "variante": "integral UHT",
+      "marca": "Vila Clara",
+      "quantidade": 1,
+      "unidade": "L",
+      "preco_centavos": 700
+    },
+    {
+      "cidade": "Itabuna",
+      "filial": "Mercado Vila Sul",
+      "filial_id": "demo-Itabuna-2",
+      "produto": "feijão",
+      "variante": "carioca",
+      "marca": "Grão da Vila",
+      "quantidade": 1,
+      "unidade": "kg",
+      "preco_centavos": 700
+    },
+    {
+      "cidade": "Itabuna",
+      "filial": "Mercado Vila Sul",
+      "filial_id": "demo-Itabuna-2",
+      "produto": "macarrão",
+      "variante": "espaguete",
+      "marca": "Mesa Clara",
+      "quantidade": 500,
+      "unidade": "g",
+      "preco_centavos": 600
+    },
+    {
+      "cidade": "Itabuna",
+      "filial": "Mercado Vila Sul",
+      "filial_id": "demo-Itabuna-2",
+      "produto": "peito de frango",
+      "variante": "filé congelado",
+      "marca": "Monte Frio",
+      "quantidade": 1,
+      "unidade": "kg",
+      "preco_centavos": 2100
+    },
+    {
+      "cidade": "Itabuna",
+      "filial": "Mercado Vila Sul",
+      "filial_id": "demo-Itabuna-2",
+      "produto": "arroz",
+      "variante": "branco tipo 1",
+      "marca": "Grão da Vila",
+      "quantidade": 1,
+      "unidade": "kg",
+      "preco_centavos": 590
+    },
+    {
+      "cidade": "Itabuna",
+      "filial": "Mercado Vila Sul",
+      "filial_id": "demo-Itabuna-2",
+      "produto": "café",
+      "variante": "tradicional",
+      "marca": "Torra da Vila",
+      "quantidade": 500,
+      "unidade": "g",
+      "preco_centavos": 2150
+    },
+    {
+      "cidade": "Ilhéus",
+      "filial": "Mercado Costa Norte",
+      "filial_id": "demo-Ilhéus-1",
+      "produto": "leite",
+      "variante": "integral UHT",
+      "marca": "Vila Clara",
+      "quantidade": 1,
+      "unidade": "L",
+      "preco_centavos": 640
+    },
+    {
+      "cidade": "Ilhéus",
+      "filial": "Mercado Costa Norte",
+      "filial_id": "demo-Ilhéus-1",
+      "produto": "feijão",
+      "variante": "carioca",
+      "marca": "Grão da Vila",
+      "quantidade": 1,
+      "unidade": "kg",
+      "preco_centavos": 750
+    },
+    {
+      "cidade": "Ilhéus",
+      "filial": "Mercado Costa Norte",
+      "filial_id": "demo-Ilhéus-1",
+      "produto": "macarrão",
+      "variante": "espaguete",
+      "marca": "Mesa Clara",
+      "quantidade": 500,
+      "unidade": "g",
+      "preco_centavos": 550
+    },
+    {
+      "cidade": "Ilhéus",
+      "filial": "Mercado Costa Norte",
+      "filial_id": "demo-Ilhéus-1",
+      "produto": "arroz",
+      "variante": "branco tipo 1",
+      "marca": "Grão da Vila",
+      "quantidade": 1,
+      "unidade": "kg",
+      "preco_centavos": 610
+    },
+    {
+      "cidade": "Ilhéus",
+      "filial": "Mercado Costa Norte",
+      "filial_id": "demo-Ilhéus-1",
+      "produto": "café",
+      "variante": "tradicional",
+      "marca": "Torra da Vila",
+      "quantidade": 500,
+      "unidade": "g",
+      "preco_centavos": 2050
+    },
+    {
+      "cidade": "Ilhéus",
+      "filial": "Mercado Pontal",
+      "filial_id": "demo-Ilhéus-2",
+      "produto": "leite",
+      "variante": "integral UHT",
+      "marca": "Vila Clara",
+      "quantidade": 1,
+      "unidade": "L",
+      "preco_centavos": 620
+    },
+    {
+      "cidade": "Ilhéus",
+      "filial": "Mercado Pontal",
+      "filial_id": "demo-Ilhéus-2",
+      "produto": "feijão",
+      "variante": "carioca",
+      "marca": "Grão da Vila",
+      "quantidade": 1,
+      "unidade": "kg",
+      "preco_centavos": 820
+    },
+    {
+      "cidade": "Ilhéus",
+      "filial": "Mercado Pontal",
+      "filial_id": "demo-Ilhéus-2",
+      "produto": "macarrão",
+      "variante": "espaguete",
+      "marca": "Mesa Clara",
+      "quantidade": 500,
+      "unidade": "g",
+      "preco_centavos": 580
+    },
+    {
+      "cidade": "Ilhéus",
+      "filial": "Mercado Pontal",
+      "filial_id": "demo-Ilhéus-2",
+      "produto": "arroz",
+      "variante": "branco tipo 1",
+      "marca": "Grão da Vila",
+      "quantidade": 1,
+      "unidade": "kg",
+      "preco_centavos": 620
+    },
+    {
+      "cidade": "Ilhéus",
+      "filial": "Mercado Pontal",
+      "filial_id": "demo-Ilhéus-2",
+      "produto": "café",
+      "variante": "tradicional",
+      "marca": "Torra da Vila",
+      "quantidade": 500,
+      "unidade": "g",
+      "preco_centavos": 1990
+    }
+  ]
+}
