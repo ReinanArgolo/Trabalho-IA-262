@@ -185,6 +185,14 @@ def _itens_motor(cesta):
 def _reais(centavos):
     return f"R$ {centavos // 100},{centavos % 100:02d}"
 
+# O motor devolve solicitado e comprado sempre na unidade-base inteira,
+
+def _medida_base(valor, unidade_base):
+    if unidade_base in ("g", "mL") and valor >= 1000:
+        maior = "kg" if unidade_base == "g" else "L"
+        numero = f"{Decimal(valor) / Decimal(1000):.3f}".rstrip("0").rstrip(".")
+        return f"{numero.replace('.', ',')} {maior}"
+    return f"{valor} {unidade_base}"
 
 def _nome_filial(compra):
     return " — ".join(filter(None, (compra["filial"], compra.get("endereco"))))
@@ -215,6 +223,14 @@ def _texto(resultado):
         destino = ", ".join(dict.fromkeys(_nome_filial(compra) for compra in plano["compras"]))
         linhas.append(f"{numero} {'filial' if numero == 1 else 'filiais'} ({destino}): {custo}.")
         for compra in plano["compras"]:
+            # mudança
+           for compra in plano["compras"]:
+            medidas = ""
+            if "solicitado" in compra and "comprado" in compra and "unidade_base" in compra:
+                base = compra["unidade_base"]
+                pedido = _medida_base(compra["solicitado"], base)
+                comprado = _medida_base(compra["comprado"], base)
+                medidas = f" Pedido: {pedido}; comprado: {comprado}."
             observacao = compra.get("observado_em")
             referencia = (
                 f' Observação: {observacao} (registro {compra["registro_csv"]}).'
@@ -224,7 +240,7 @@ def _texto(resultado):
                 f'  • {compra["produto"]} ({compra.get("marca") or "sem marca"}): '
                 f'{compra["embalagens"]} × {compra["quantidade"]} {compra["unidade"]} '
                 f'a {_reais(compra["preco_centavos"])} em {_nome_filial(compra)} '
-                f'= {_reais(compra["subtotal_centavos"])}.{referencia}'
+                f'= {_reais(compra["subtotal_centavos"])}.{medidas}{referencia}'
             )
     if not planos:
         linhas.append("Não há plano completo com as condições informadas.")
@@ -249,6 +265,9 @@ def _texto(resultado):
     ajuste = resultado.get("ajuste")
     if ajuste:
         linhas.extend(_texto_ajuste(ajuste))
+    # mudança
+    if planos:
+        linhas.append("Preços observados não garantem oferta vigente nem estoque.")
     return "\n".join(linhas)
 
 

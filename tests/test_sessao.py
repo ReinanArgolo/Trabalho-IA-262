@@ -101,3 +101,19 @@ class SessaoTest(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(segunda.status_code, 200, segunda.text)
         self.assertIn("pão", segunda.json()["pendencia"])
+
+    def test_informa_quantidade_pedida_comprada_e_aviso_de_estoque(self):
+        """Exiba a diferença de embalagens inteiras e o aviso de preço observado."""
+        alteracao = Alteracao(acao="atualizar", cidade="Itabuna", itens=[{
+            "produto": "macarrão", "quantidade": "1,2", "unidade": "kg",
+        }])
+        grafo = criar_grafo(Mock(return_value=alteracao), lote_simulado)
+        turno = grafo.invoke({
+            "cesta": Cesta(), "entrada": "Quero 1,2 kg de macarrão em Itabuna.",
+        })
+        self.assertIn("3 × 500 g", turno["resposta"])
+        self.assertIn("Pedido: 1,2 kg; comprado: 1,5 kg.", turno["resposta"])
+        self.assertIn(
+            "Preços observados não garantem oferta vigente nem estoque.",
+            turno["resposta"],
+        )
