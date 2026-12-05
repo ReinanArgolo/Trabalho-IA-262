@@ -105,6 +105,10 @@ Exemplos:
 - "tira o pão": atualizar, item pão com remover=true.
 - "agora só posso ir a um mercado": limite_filiais=1, sem itens.
 - "considere R$ 7 de deslocamento": taxa_centavos=700, sem itens.
+- "não sei o deslocamento" ou "tira a taxa": limpar_taxa=true, sem taxa_centavos
+(use taxa_centavos=0 somente quando a pessoa disser R$ 0 ou deslocamento grátis).
+- "esquece o orçamento" ou "sem limite de orçamento": limpar_orcamento=true, sem
+  orcamento_centavos.
 Se a pessoa ainda não informou cidade, não escolha. Se ela mencionar uma cidade
 fora do escopo ou solicitar as duas de uma vez, use fora_do_escopo ou duas_cidades.
 Nunca calcule totais ou diga que consultou dados: essa é uma tarefa do Python.

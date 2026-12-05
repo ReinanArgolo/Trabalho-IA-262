@@ -73,6 +73,8 @@ class Alteracao(BaseModel):
     taxa_centavos: Centavos | None = None
     limite_filiais: Literal[1, 2] | None = None
     limpar: bool = False
+    limpar_orcamento: bool = False
+    limpar_taxa: bool = False
 
 
 class EstadoTurno(TypedDict, total=False):
@@ -113,6 +115,10 @@ def _atualizar(cesta, alteracao, entrada):
         valor = getattr(alteracao, campo)
         if valor is not None:
             dados[campo] = None if valor in ("fora_do_escopo", "duas_cidades") else valor
+    if alteracao.limpar_orcamento and alteracao.orcamento_centavos is None:
+        dados["orcamento_centavos"] = None
+    if alteracao.limpar_taxa and alteracao.taxa_centavos is None:
+        dados["taxa_centavos"] = None
     for edicao in alteracao.itens:
         produto, variante = _canonico(edicao.produto)
         chave = chave_texto(produto)
