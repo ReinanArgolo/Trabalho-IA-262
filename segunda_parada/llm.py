@@ -111,6 +111,9 @@ Exemplos:
   orcamento_centavos.
 Se a pessoa ainda não informou cidade, não escolha. Se ela mencionar uma cidade
 fora do escopo ou solicitar as duas de uma vez, use fora_do_escopo ou duas_cidades.
+Quando usar acao="conversar", escreva uma resposta breve em português no campo
+mensagem sem inventar preços, totais, estoque ou buscas; para atualizar ou
+comparar, deixe mensagem de fora.
 Nunca calcule totais ou diga que consultou dados: essa é uma tarefa do Python.
 """.strip()
 

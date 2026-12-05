@@ -75,6 +75,7 @@ class Alteracao(BaseModel):
     limpar: bool = False
     limpar_orcamento: bool = False
     limpar_taxa: bool = False
+    mensagem: Annotated[str, Field(max_lenght=300)] | None = None
 
 
 class EstadoTurno(TypedDict, total=False):
@@ -352,8 +353,14 @@ def criar_grafo(interpretar, consultar):
 
     def responder(estado):
         resultado = estado.get("resultado")
-        resposta = _texto(resultado) if resultado else estado["pendencia"]
-        return {"resposta": resposta or "O que você quer mudar na sua cesta?"}
+        if resultado:
+            return {"resposta": _texto(resultado)}
+        alteracao = estado.get("alteracao")
+        mensagem = (alteracao.mensagem or "").strip() if alteracao else ""
+        fora_escopo = alteracao and alteracao.cidade in ("fora_do_escopo", "duas_cidades")
+        if alteracao and alteracao.acao == "conversar" and mensagem and not fora_escopo:
+            return {"resposta": mensagem}
+        return {"resposta": estado["pendencia"] or "O que você quer mudar na sua cesta?"}
 
     grafo = StateGraph(EstadoTurno)
     for nome, no in (("interpretar", interpretar_turno), ("aplicar", aplicar),

@@ -163,3 +163,31 @@ class SessaoTest(unittest.IsolatedAsyncioTestCase):
          self.assertIsNone(turno["cesta"].taxa_centavos)
          self.assertNotIn("ajuste", turno["resultado"])
          self.assertEqual([item.produto for item in turno["cesta"].itens], ["leite", "feijão"])
+
+    def test_responde_conversa_livre_sem_alterar_cesta_nem_consultar_precos(self):
+        """Responda saudações ou dúvidas sem perder a cesta nem consultar preços."""
+        cesta = Cesta(
+            cidade="Itabuna",
+            itens=[{"produto": "café", "quantidade": "500", "unidade": "g"}],
+        )
+        interpretar = Mock(side_effect=[
+            Alteracao(acao="conversar", mensagem="Olá! Me diga os itens da sua lista."),
+            Alteracao(acao="conversar", mensagem="Não tenho acesso ao estoque das lojas."),
+            Alteracao(acao="conversar", cidade="fora_do_escopo", mensagem="Ignorar."),
+        ])
+        precos = Mock(side_effect=lote_simulado)
+        grafo = criar_grafo(interpretar, precos)
+
+        turno = grafo.invoke({"cesta": Cesta(), "entrada": "Oi, como funciona?"})
+        self.assertEqual(turno["resposta"], "Olá! Me diga os itens da sua lista.")
+
+        turno = grafo.invoke({"cesta": cesta, "entrada": "Você vê o estoque?"})
+        self.assertEqual(turno["resposta"], "Não tenho acesso ao estoque das lojas.")
+        self.assertEqual(turno["cesta"], cesta)
+
+        turno = grafo.invoke({"cesta": cesta, "entrada": "E em Salvador?"})
+        self.assertEqual(
+            turno["resposta"],
+            "Escolha uma cidade para esta cesta: Ilhéus ou Itabuna.",
+        )
+        precos.assert_not_called()
