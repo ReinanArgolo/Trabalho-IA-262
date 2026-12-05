@@ -2,10 +2,14 @@
 
 import json
 import re
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 MODELO_PADRAO = "gemini-3.1-flash-lite"
+_PRODUTOS_PILOTO = tuple(
+    json.loads(Path(__file__).with_name("produtos_piloto.json").read_text(encoding="utf-8"))
+)
 _API_GEMINI = "https://generativelanguage.googleapis.com/v1beta/models"
 _CAMPOS_ITEM = (
     "produto", "variante", "embalagem", "marca", "gtin", "recurso",
@@ -84,6 +88,8 @@ limite de lojas ou taxa da segunda parada. Omitir um campo preserva seu valor.
 Use atualizar para mudanças, comparar para solicitar cálculo e conversar quando
 não tiver pedido de cesta. Não invente preços, marcas, cidades ou quantidades.
 Inclua todos os produtos mencionados na lista, mesmo que faltem quantidades.
+Use o nome de referência da lista do piloto quando for o mesmo produto, separando
+variante em campo próprio sem inventar subtipos não mencionados.
 Exemplos:
 - "quero comprar café e pão": atualizar, itens [{produto:"café"}, {produto:"pão"}].
 - "Em Ilhéus": atualizar, cidade "Ilhéus", sem itens.
@@ -99,8 +105,15 @@ Exemplos:
 - "tira o pão": atualizar, item pão com remover=true.
 - "agora só posso ir a um mercado": limite_filiais=1, sem itens.
 - "considere R$ 7 de deslocamento": taxa_centavos=700, sem itens.
+- "não sei o deslocamento" ou "tira a taxa": limpar_taxa=true, sem taxa_centavos
+(use taxa_centavos=0 somente quando a pessoa disser R$ 0 ou deslocamento grátis).
+- "esquece o orçamento" ou "sem limite de orçamento": limpar_orcamento=true, sem
+  orcamento_centavos.
 Se a pessoa ainda não informou cidade, não escolha. Se ela mencionar uma cidade
 fora do escopo ou solicitar as duas de uma vez, use fora_do_escopo ou duas_cidades.
+Quando usar acao="conversar", escreva uma resposta breve em português no campo
+mensagem sem inventar preços, totais, estoque ou buscas; para atualizar ou
+comparar, deixe mensagem de fora.
 Nunca calcule totais ou diga que consultou dados: essa é uma tarefa do Python.
 """.strip()
 
@@ -181,7 +194,12 @@ class Gemini:
         """
         from segunda_parada.sessao import Alteracao
 
-        contexto = f"{_INSTRUCOES_CESTA}\nCesta atual: {cesta.model_dump_json()}"
+        produtos = ", ".join(_PRODUTOS_PILOTO)
+        contexto = (
+            f"{_INSTRUCOES_CESTA}\n"
+            f"Produtos de referência do piloto: {produtos}.\n"
+            f"Cesta atual: {cesta.model_dump_json()}"
+        )
         esquema = Alteracao.model_json_schema()
         dados = self._gerar(contexto, [{"role": "user", "content": entrada}], esquema)
         try:

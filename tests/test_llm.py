@@ -9,6 +9,7 @@ from urllib.error import HTTPError
 from segunda_parada.chatbot import _responder
 from segunda_parada.llm import Gemini
 from segunda_parada.pedidos import PedidosColeta
+from segunda_parada.sessao import Alteracao, Cesta
 
 
 class InterpretacaoLLMTest(unittest.TestCase):
@@ -100,3 +101,23 @@ class InterpretacaoLLMTest(unittest.TestCase):
         self.assertEqual(sem_gtin["gtin"], "")
         self.assertIn("gtin_nao_informado_pelo_usuario", sem_gtin["ajustes"])
         self.assertEqual(com_gtin["termo_busca"], "0123456789012")
+
+    def test_interpretar_cesta_envia_produtos_do_piloto_e_valida_alteracao(self):
+     """Inclua os nomes de referência do piloto no contexto enviado ao Gemini."""
+     alteracao = {
+         "acao": "atualizar",
+         "itens": [{"produto": "óleo", "variante": "de soja",
+                    "quantidade": "900", "unidade": "mL"}],
+     }
+     resposta = io.BytesIO(json.dumps({
+         "candidates": [{"content": {"parts": [{"text": json.dumps(alteracao)}]}}],
+     }).encode())
+     with patch("segunda_parada.llm.urlopen", return_value=resposta) as abrir:
+         resultado = self.llm.interpretar_cesta("Quero 900 mL de óleo de soja", Cesta())
+     corpo = json.loads(abrir.call_args.args[0].data)
+     instrucao = corpo["systemInstruction"]["parts"][0]["text"]
+     self.assertIn("Produtos de referência do piloto:", instrucao)
+     self.assertIn("farinha de trigo", instrucao)
+     self.assertIn("molho de tomate", instrucao)
+     self.assertIsInstance(resultado, Alteracao)
+     self.assertEqual(resultado.itens[0].produto, "óleo")

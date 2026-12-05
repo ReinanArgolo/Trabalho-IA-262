@@ -21,6 +21,14 @@ _ALIASES = {
     "filé de peito de frango congelado": ("peito de frango", "filé congelado"),
     "arroz branco": ("arroz", "branco tipo 1"),
     "café tradicional": ("café", "tradicional"),
+    "açúcar cristal": ("açúcar", "cristal"),
+    "óleo de soja": ("óleo", "de soja"),
+    "macarrão espaguete": ("macarrão", "espaguete"),
+    "farinha de trigo sem fermento": ("farinha de trigo", "sem fermento"),
+    "sal refinado iodado": ("sal", "refinado iodado"),
+    "aveia flocos finos": ("aveia", "flocos finos"),
+    "aveia em flocos finos": ("aveia", "flocos finos"),
+    "molho de tomate tradicional": ("molho de tomate", "tradicional"),
 }
 
 
@@ -65,6 +73,9 @@ class Alteracao(BaseModel):
     taxa_centavos: Centavos | None = None
     limite_filiais: Literal[1, 2] | None = None
     limpar: bool = False
+    limpar_orcamento: bool = False
+    limpar_taxa: bool = False
+    mensagem: Annotated[str, Field(max_lenght=300)] | None = None
 
 
 class EstadoTurno(TypedDict, total=False):
@@ -105,6 +116,10 @@ def _atualizar(cesta, alteracao, entrada):
         valor = getattr(alteracao, campo)
         if valor is not None:
             dados[campo] = None if valor in ("fora_do_escopo", "duas_cidades") else valor
+    if alteracao.limpar_orcamento and alteracao.orcamento_centavos is None:
+        dados["orcamento_centavos"] = None
+    if alteracao.limpar_taxa and alteracao.taxa_centavos is None:
+        dados["taxa_centavos"] = None
     for edicao in alteracao.itens:
         produto, variante = _canonico(edicao.produto)
         chave = chave_texto(produto)
@@ -185,6 +200,14 @@ def _itens_motor(cesta):
 def _reais(centavos):
     return f"R$ {centavos // 100},{centavos % 100:02d}"
 
+# O motor devolve solicitado e comprado sempre na unidade-base inteira,
+
+def _medida_base(valor, unidade_base):
+    if unidade_base in ("g", "mL") and valor >= 1000:
+        maior = "kg" if unidade_base == "g" else "L"
+        numero = f"{Decimal(valor) / Decimal(1000):.3f}".rstrip("0").rstrip(".")
+        return f"{numero.replace('.', ',')} {maior}"
+    return f"{valor} {unidade_base}"
 
 def _nome_filial(compra):
     return " — ".join(filter(None, (compra["filial"], compra.get("endereco"))))
@@ -215,6 +238,14 @@ def _texto(resultado):
         destino = ", ".join(dict.fromkeys(_nome_filial(compra) for compra in plano["compras"]))
         linhas.append(f"{numero} {'filial' if numero == 1 else 'filiais'} ({destino}): {custo}.")
         for compra in plano["compras"]:
+            # mudança
+           for compra in plano["compras"]:
+            medidas = ""
+            if "solicitado" in compra and "comprado" in compra and "unidade_base" in compra:
+                base = compra["unidade_base"]
+                pedido = _medida_base(compra["solicitado"], base)
+                comprado = _medida_base(compra["comprado"], base)
+                medidas = f" Pedido: {pedido}; comprado: {comprado}."
             observacao = compra.get("observado_em")
             referencia = (
                 f' Observação: {observacao} (registro {compra["registro_csv"]}).'
@@ -224,7 +255,7 @@ def _texto(resultado):
                 f'  • {compra["produto"]} ({compra.get("marca") or "sem marca"}): '
                 f'{compra["embalagens"]} × {compra["quantidade"]} {compra["unidade"]} '
                 f'a {_reais(compra["preco_centavos"])} em {_nome_filial(compra)} '
-                f'= {_reais(compra["subtotal_centavos"])}.{referencia}'
+                f'= {_reais(compra["subtotal_centavos"])}.{medidas}{referencia}'
             )
     if not planos:
         linhas.append("Não há plano completo com as condições informadas.")
@@ -249,6 +280,9 @@ def _texto(resultado):
     ajuste = resultado.get("ajuste")
     if ajuste:
         linhas.extend(_texto_ajuste(ajuste))
+    # mudança
+    if planos:
+        linhas.append("Preços observados não garantem oferta vigente nem estoque.")
     return "\n".join(linhas)
 
 
@@ -319,8 +353,14 @@ def criar_grafo(interpretar, consultar):
 
     def responder(estado):
         resultado = estado.get("resultado")
-        resposta = _texto(resultado) if resultado else estado["pendencia"]
-        return {"resposta": resposta or "O que você quer mudar na sua cesta?"}
+        if resultado:
+            return {"resposta": _texto(resultado)}
+        alteracao = estado.get("alteracao")
+        mensagem = (alteracao.mensagem or "").strip() if alteracao else ""
+        fora_escopo = alteracao and alteracao.cidade in ("fora_do_escopo", "duas_cidades")
+        if alteracao and alteracao.acao == "conversar" and mensagem and not fora_escopo:
+            return {"resposta": mensagem}
+        return {"resposta": estado["pendencia"] or "O que você quer mudar na sua cesta?"}
 
     grafo = StateGraph(EstadoTurno)
     for nome, no in (("interpretar", interpretar_turno), ("aplicar", aplicar),
