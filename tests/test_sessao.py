@@ -117,3 +117,17 @@ class SessaoTest(unittest.IsolatedAsyncioTestCase):
             "Preços observados não garantem oferta vigente nem estoque.",
             turno["resposta"],
         )
+
+    def test_separa_produto_e_variante_dos_itens_do_piloto(self):
+     """Normalize nomes compostos do piloto sem perder a variante explícita."""
+     alteracao = Alteracao(acao="atualizar", cidade="Itabuna", itens=[
+         {"produto": "macarrão espaguete", "quantidade": "500", "unidade": "g"},
+         {"produto": "óleo de soja", "quantidade": "900", "unidade": "mL"},
+     ])
+     grafo = criar_grafo(Mock(return_value=alteracao), lote_simulado)
+     turno = grafo.invoke({
+         "cesta": Cesta(),
+         "entrada": "Quero 500 g de macarrão espaguete e 900 mL de óleo de soja em Itabuna.",
+     })
+     itens = {item.produto: item.variante for item in turno["cesta"].itens}
+     self.assertEqual(itens, {"macarrão": "espaguete", "óleo": "de soja"})

@@ -21,6 +21,14 @@ _ALIASES = {
     "filé de peito de frango congelado": ("peito de frango", "filé congelado"),
     "arroz branco": ("arroz", "branco tipo 1"),
     "café tradicional": ("café", "tradicional"),
+    "açúcar cristal": ("açúcar", "cristal"),
+    "óleo de soja": ("óleo", "de soja"),
+    "macarrão espaguete": ("macarrão", "espaguete"),
+    "farinha de trigo sem fermento": ("farinha de trigo", "sem fermento"),
+    "sal refinado iodado": ("sal", "refinado iodado"),
+    "aveia flocos finos": ("aveia", "flocos finos"),
+    "aveia em flocos finos": ("aveia", "flocos finos"),
+    "molho de tomate tradicional": ("molho de tomate", "tradicional"),
 }
 
 
