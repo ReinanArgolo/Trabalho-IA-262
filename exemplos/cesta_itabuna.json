@@ -1,0 +1,117 @@
+{
+  "cidade": "Itabuna",
+  "itens": [
+    {
+      "produto": "leite",
+      "variante": "integral UHT",
+      "quantidade": 2,
+      "unidade": "L"
+    },
+    {
+      "produto": "feijão",
+      "variante": "carioca",
+      "quantidade": 1,
+      "unidade": "kg"
+    },
+    {
+      "produto": "macarrão",
+      "variante": "espaguete",
+      "quantidade": 500,
+      "unidade": "g"
+    },
+    {
+      "produto": "peito de frango",
+      "variante": "filé congelado",
+      "quantidade": 1,
+      "unidade": "kg"
+    }
+  ],
+  "lote": {
+    "lote_id": "demo-itabuna-01",
+    "tipo": "simulado",
+    "fonte": "Exemplo didático do plano do chatbot",
+    "data": "2026-12-04",
+    "ofertas": [
+      {
+        "produto": "leite",
+        "variante": "integral UHT",
+        "quantidade": 1,
+        "unidade": "L",
+        "cidade": "Itabuna",
+        "filial": "A",
+        "marca": "Exemplo",
+        "preco_centavos": 600
+      },
+      {
+        "produto": "feijão",
+        "variante": "carioca",
+        "quantidade": 1,
+        "unidade": "kg",
+        "cidade": "Itabuna",
+        "filial": "A",
+        "marca": "Exemplo",
+        "preco_centavos": 900
+      },
+      {
+        "produto": "macarrão",
+        "variante": "espaguete",
+        "quantidade": 500,
+        "unidade": "g",
+        "cidade": "Itabuna",
+        "filial": "A",
+        "marca": "Exemplo",
+        "preco_centavos": 500
+      },
+      {
+        "produto": "peito de frango",
+        "variante": "filé congelado",
+        "quantidade": 1,
+        "unidade": "kg",
+        "cidade": "Itabuna",
+        "filial": "A",
+        "marca": "Exemplo",
+        "preco_centavos": 2400
+      },
+      {
+        "produto": "leite",
+        "variante": "integral UHT",
+        "quantidade": 1,
+        "unidade": "L",
+        "cidade": "Itabuna",
+        "filial": "B",
+        "marca": "Exemplo",
+        "preco_centavos": 700
+      },
+      {
+        "produto": "feijão",
+        "variante": "carioca",
+        "quantidade": 1,
+        "unidade": "kg",
+        "cidade": "Itabuna",
+        "filial": "B",
+        "marca": "Exemplo",
+        "preco_centavos": 700
+      },
+      {
+        "produto": "macarrão",
+        "variante": "espaguete",
+        "quantidade": 500,
+        "unidade": "g",
+        "cidade": "Itabuna",
+        "filial": "B",
+        "marca": "Exemplo",
+        "preco_centavos": 600
+      },
+      {
+        "produto": "peito de frango",
+        "variante": "filé congelado",
+        "quantidade": 1,
+        "unidade": "kg",
+        "cidade": "Itabuna",
+        "filial": "B",
+        "marca": "Exemplo",
+        "preco_centavos": 2100
+      }
+    ]
+  }
+}

@@ -1,0 +1,335 @@
+"""Mantém a cesta entre turnos e orquestra interpretação, validação e cálculo."""
+
+import re
+from decimal import Decimal
+from typing import Annotated, Literal, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+from pydantic import BaseModel, ConfigDict, Field
+
+from segunda_parada.cesta import ajustar_orcamento, chave_texto, comparar_cesta
+
+Cidade = Literal["Ilhéus", "Itabuna"]
+Unidade = Literal["g", "kg", "mL", "L", "un"]
+Centavos = Annotated[int, Field(ge=0, le=100_000_000, strict=True)]
+Texto = Annotated[str, Field(min_length=1, max_length=150)]
+Quantidade = Annotated[str, Field(pattern=r"^[0-9]{1,6}([.,][0-9]{1,3})?$")]
+_FATORES = {"g": 1, "kg": 1000, "mL": 1, "L": 1000, "un": 1}
+_ALIASES = {
+    "leite integral uht": ("leite", "integral UHT"),
+    "feijão carioca": ("feijão", "carioca"),
+    "filé de peito de frango congelado": ("peito de frango", "filé congelado"),
+    "arroz branco": ("arroz", "branco tipo 1"),
+    "café tradicional": ("café", "tradicional"),
+}
+
+
+class Item(BaseModel):
+    """Representa um produto e suas restrições, mesmo durante esclarecimentos."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    produto: Texto
+    quantidade: Quantidade | None = None
+    unidade: Unidade | None = None
+    variante: Texto | None = None
+    marca: Texto | None = None
+    gtin: Annotated[str, Field(pattern=r"^(\d{8}|\d{12,14})$")] | None = None
+    regra_marca: Literal["livre", "preferida", "obrigatoria"] | None = None
+
+
+class Cesta(BaseModel):
+    """Guarda a lista e as condições efetivas de uma sessão de compras."""
+
+    model_config = ConfigDict(extra="forbid")
+    cidade: Cidade | None = None
+    itens: list[Item] = Field(default_factory=list, max_length=20)
+    orcamento_centavos: Centavos | None = None
+    taxa_centavos: Centavos | None = None
+    limite_filiais: Literal[1, 2] = 2
+
+
+class EdicaoItem(Item):
+    """Descreve mudanças explícitas em um item ou a sua remoção."""
+
+    remover: bool = False
+
+
+class Alteracao(BaseModel):
+    """Limita a saída do Gemini a alterações declarativas, sem comandos ou preços."""
+
+    model_config = ConfigDict(extra="forbid")
+    acao: Literal["atualizar", "comparar", "conversar"]
+    cidade: Cidade | Literal["fora_do_escopo", "duas_cidades"] | None = None
+    itens: list[EdicaoItem] = Field(default_factory=list, max_length=20)
+    orcamento_centavos: Centavos | None = None
+    taxa_centavos: Centavos | None = None
+    limite_filiais: Literal[1, 2] | None = None
+    limpar: bool = False
+
+
+class EstadoTurno(TypedDict, total=False):
+    """Define dados consumidos e produzidos pelos nós de um turno."""
+
+    cesta: Cesta
+    entrada: str | None
+    alteracao: Alteracao
+    pendencia: str | None
+    resposta: str
+    resultado: dict | None
+    ajustes: list[dict]
+
+
+def _canonico(produto):
+    return _ALIASES.get(chave_texto(produto), (produto, None))
+
+
+def _variante_explicita(produto, variante, entrada):
+    # Só completa o subtipo se a descrição específica estiver escrita pelo usuário.
+    nome = chave_texto(produto)
+    mensagem = chave_texto(entrada)
+    for alias, (categoria, especifica) in _ALIASES.items():
+        if (chave_texto(categoria) == nome
+                and alias in mensagem
+                and (not variante or chave_texto(variante) in chave_texto(especifica))):
+            return especifica
+    return variante
+
+
+def _atualizar(cesta, alteracao, entrada):
+    if alteracao.acao == "conversar":
+        return cesta, []
+    dados = cesta.model_dump()
+    itens = [] if alteracao.limpar else dados["itens"]
+    ajustes = []
+    for campo in ("cidade", "taxa_centavos", "orcamento_centavos", "limite_filiais"):
+        valor = getattr(alteracao, campo)
+        if valor is not None:
+            dados[campo] = None if valor in ("fora_do_escopo", "duas_cidades") else valor
+    for edicao in alteracao.itens:
+        produto, variante = _canonico(edicao.produto)
+        chave = chave_texto(produto)
+        correspondencias = [
+            i for i, atual in enumerate(itens)
+            if chave_texto(_canonico(atual["produto"])[0]) == chave
+        ]
+        if len(correspondencias) > 1:
+            raise ValueError(f"Há mais de um item para {produto}. Edite esse item na cesta.")
+        indice = correspondencias[0] if correspondencias else None
+        if edicao.remover:
+            if indice is not None:
+                itens.pop(indice)
+            continue
+        patch = edicao.model_dump(exclude_none=True, exclude={"produto", "remover"})
+        explicita = _variante_explicita(produto, patch.get("variante") or variante, entrada)
+        if explicita:
+            patch["variante"] = explicita
+        if "gtin" in patch and not re.search(rf"(?<!\w){patch['gtin']}(?!\w)", entrada):
+            patch.pop("gtin")
+            ajustes.append({"produto": produto, "motivo": "gtin_nao_informado_no_turno"})
+        atual = itens[indice] if indice is not None else {"produto": produto, "variante": variante}
+        atual = {**atual, **patch}
+        if patch.get("regra_marca") == "livre":
+            atual["marca"] = None
+        elif "marca" in patch and atual.get("regra_marca") in (None, "livre"):
+            atual["regra_marca"] = "obrigatoria"
+        if indice is None:
+            itens.append(atual)
+        else:
+            itens[indice] = atual
+    dados["itens"] = itens
+    return Cesta.model_validate(dados), ajustes
+
+
+def _pendencia(cesta, alteracao):
+    if alteracao and alteracao.cidade in ("fora_do_escopo", "duas_cidades"):
+        return "Escolha uma cidade para esta cesta: Ilhéus ou Itabuna."
+    if not cesta.itens:
+        return "Quais produtos você quer comprar?"
+    if not cesta.cidade:
+        return "Em qual cidade você vai comprar: Ilhéus ou Itabuna?"
+    quantidades = []
+    marcas = []
+    for item in cesta.itens:
+        if item.quantidade is None or item.unidade is None:
+            quantidades.append(item.produto)
+        else:
+            base = Decimal(item.quantidade.replace(",", ".")) * _FATORES[item.unidade]
+            if base <= 0 or base != base.to_integral_value():
+                quantidades.append(item.produto)
+        if item.regra_marca in ("preferida", "obrigatoria") and item.marca is None:
+            marcas.append(item.produto)
+    perguntas = []
+    if quantidades:
+        perguntas.append(f"Informe a quantidade e a unidade de: {', '.join(quantidades)}.")
+    if marcas:
+        perguntas.append(f"Qual marca devo considerar para: {', '.join(marcas)}?")
+    return " ".join(perguntas) or None
+
+
+def _itens_motor(cesta):
+    itens = []
+    for item in cesta.itens:
+        dados = item.model_dump(exclude_none=True, exclude={"regra_marca"})
+        produto, variante = _canonico(item.produto)
+        dados.update(produto=produto, quantidade=item.quantidade.replace(",", "."))
+        if variante and not item.variante:
+            dados["variante"] = variante
+        if item.regra_marca == "livre":
+            dados.pop("marca", None)
+        elif item.regra_marca == "preferida":
+            dados["aceita_troca"] = True
+        itens.append(dados)
+    return itens
+
+
+def _reais(centavos):
+    return f"R$ {centavos // 100},{centavos % 100:02d}"
+
+
+def _nome_filial(compra):
+    return " — ".join(filter(None, (compra["filial"], compra.get("endereco"))))
+
+
+def _texto(resultado):
+    linhas = []
+    origem = resultado["origem"]
+    if origem["lote_id"]:
+        tipo = "simulados" if origem["tipo"] == "simulado" else "reais"
+        linhas.append(f'{resultado["cidade"]} · dados {tipo} · '
+                      f'lote {origem["lote_id"]} · {origem["data"]} · {origem["fonte"]}.')
+    else:
+        linhas.append(f'Não há lote elegível para {resultado["cidade"]}.')
+    sem_catalogo = origem.get("observacoes_sem_catalogo", 0)
+    if sem_catalogo:
+        linhas.append(f"Observações ignoradas por falta de vínculo ao catálogo: {sem_catalogo}.")
+    planos = resultado["planos"]
+    for numero, plano in sorted(planos.items()):
+        produtos = _reais(plano["subtotal_centavos"])
+        taxa = plano["taxa_centavos"]
+        total = plano["total_centavos"]
+        custo = f"{produtos} em produtos"
+        if numero == 2:
+            custo += "; falta informar o deslocamento" if taxa is None else f" + {_reais(taxa)}"
+        if total is not None:
+            custo += f" = {_reais(total)}" if numero == 2 else ""
+        destino = ", ".join(dict.fromkeys(_nome_filial(compra) for compra in plano["compras"]))
+        linhas.append(f"{numero} {'filial' if numero == 1 else 'filiais'} ({destino}): {custo}.")
+        for compra in plano["compras"]:
+            observacao = compra.get("observado_em")
+            referencia = (
+                f' Observação: {observacao} (registro {compra["registro_csv"]}).'
+                if observacao else ""
+            )
+            linhas.append(
+                f'  • {compra["produto"]} ({compra.get("marca") or "sem marca"}): '
+                f'{compra["embalagens"]} × {compra["quantidade"]} {compra["unidade"]} '
+                f'a {_reais(compra["preco_centavos"])} em {_nome_filial(compra)} '
+                f'= {_reais(compra["subtotal_centavos"])}.{referencia}'
+            )
+    if not planos:
+        linhas.append("Não há plano completo com as condições informadas.")
+        if resultado["sem_oferta"]:
+            nomes = ", ".join(item["produto"] for item in resultado["sem_oferta"])
+            linhas.append(f"Sem preço compatível: {nomes}.")
+    for filial in resultado["cobertura"]:
+        faltantes = ", ".join(item["produto"] for item in filial["faltantes"])
+        if faltantes:
+            linhas.append(f"Em {_nome_filial(filial)} falta: {faltantes}.")
+    if 1 in planos and 2 in planos:
+        uma, duas = planos[1]["total_centavos"], planos[2]["total_centavos"]
+        if duas is None and resultado["taxa_de_empate_centavos"] is not None:
+            empate = _reais(resultado["taxa_de_empate_centavos"])
+            linhas.append(f"A segunda parada empata em {empate} de deslocamento.")
+        elif duas is not None:
+            if uma == duas:
+                linhas.append("Os dois planos empatam; uma filial exige menos paradas.")
+            else:
+                vencedor = "uma filial" if uma < duas else "duas filiais"
+                linhas.append(f"Menor custo: {vencedor}, com economia de {_reais(abs(uma-duas))}.")
+    ajuste = resultado.get("ajuste")
+    if ajuste:
+        linhas.extend(_texto_ajuste(ajuste))
+    return "\n".join(linhas)
+
+
+def _texto_ajuste(ajuste):
+    status = ajuste["status"]
+    if status == "dentro_do_orcamento":
+        plano = ajuste["plano"]
+        total = _reais(plano["total_centavos"])
+        trocas = [f'{t["produto"]}: {t["de"]} → {t["para"]}' for t in plano["trocas"]]
+        if not trocas:
+            return [f"Total dentro do orçamento sem trocas: {total}."]
+        texto = f"Menor número de trocas para caber: {len(trocas)} ({'; '.join(trocas)})."
+        return [f"{texto} Total com as trocas: {total}."]
+    if status == "depende_do_deslocamento":
+        taxa = _reais(ajuste["alternativa_condicional"]["taxa_maxima_centavos"])
+        return [f"Há uma opção dentro do orçamento se o deslocamento custar até {taxa}."]
+    if status == "acima_do_orcamento":
+        excesso = _reais(ajuste["excesso_minimo_centavos"])
+        return [f"O menor excesso sobre o orçamento é de pelo menos {excesso}."]
+    return ["Sem cobertura suficiente para verificar o orçamento."]
+
+
+def criar_grafo(interpretar, consultar):
+    """Compila o LangGraph com funções injetadas de interpretação e de preços.
+
+    O chamador passa a cesta atual a cada invocação e guarda a cesta devolvida.
+    Entrada textual chama interpretar uma vez; entrada ausente compara a
+    cesta preenchida diretamente. Erros do provedor não alteram a cesta externa.
+    """
+    def interpretar_turno(estado):
+        entrada = estado.get("entrada")
+        if entrada is None:
+            return {}
+        return {"alteracao": interpretar(entrada, estado["cesta"])}
+
+    def aplicar(estado):
+        alteracao = estado.get("alteracao")
+        if alteracao is None:
+            return {}
+        cesta, ajustes = _atualizar(estado["cesta"], alteracao, estado["entrada"])
+        return {"cesta": cesta, "ajustes": ajustes}
+
+    def verificar(estado):
+        return {"pendencia": _pendencia(estado["cesta"], estado.get("alteracao"))}
+
+    def rotear(estado):
+        alteracao = estado.get("alteracao")
+        conversa = alteracao and alteracao.acao == "conversar"
+        return "responder" if estado["pendencia"] or conversa else "calcular"
+
+    def calcular(estado):
+        cesta = estado["cesta"]
+        lote = consultar(cesta.cidade)
+        entrada = {
+            "itens": _itens_motor(cesta), "lote": lote, "cidade": cesta.cidade,
+            "taxa_centavos": cesta.taxa_centavos, "limite_filiais": cesta.limite_filiais,
+        }
+        resultado = comparar_cesta(**entrada)
+        resultado["origem"].update(
+            observacoes_sem_catalogo=lote.get("observacoes_sem_catalogo", 0),
+            lote_solicitado=lote.get("lote_solicitado"),
+            ofertas_elegiveis=len(lote["ofertas"]),
+        )
+        if cesta.orcamento_centavos is not None:
+            resultado["ajuste"] = ajustar_orcamento(**entrada,
+                                                     orcamento_centavos=cesta.orcamento_centavos)
+        return {"resultado": resultado}
+
+    def responder(estado):
+        resultado = estado.get("resultado")
+        resposta = _texto(resultado) if resultado else estado["pendencia"]
+        return {"resposta": resposta or "O que você quer mudar na sua cesta?"}
+
+    grafo = StateGraph(EstadoTurno)
+    for nome, no in (("interpretar", interpretar_turno), ("aplicar", aplicar),
+                     ("verificar", verificar), ("calcular", calcular), ("responder", responder)):
+        grafo.add_node(nome, no)
+    grafo.add_edge(START, "interpretar")
+    grafo.add_edge("interpretar", "aplicar")
+    grafo.add_edge("aplicar", "verificar")
+    grafo.add_conditional_edges("verificar", rotear, ["responder", "calcular"])
+    grafo.add_edge("calcular", "responder")
+    grafo.add_edge("responder", END)
+    return grafo.compile()

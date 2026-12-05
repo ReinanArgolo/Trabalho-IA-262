@@ -1,0 +1,96 @@
+"""Expõe o fluxo de cesta do Python à interface web, sem credenciais no cliente."""
+
+import asyncio
+import json
+import logging
+import os
+from pathlib import Path
+from typing import Annotated
+from uuid import uuid4
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field
+
+from segunda_parada.coletor import agora
+from segunda_parada.llm import MODELO_PADRAO, Gemini
+from segunda_parada.precos import fonte_configurada
+from segunda_parada.sessao import Cesta, criar_grafo
+
+_LOG = logging.getLogger("uvicorn.error")
+_FRONTEND = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+
+
+class Turno(BaseModel):
+    """Recebe o estado local do navegador e uma mensagem de texto."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    cesta: Cesta
+    mensagem: Annotated[str, Field(min_length=1, max_length=2000)]
+
+
+def criar_api(consultar=None, interpretar=None) -> FastAPI:
+    """Cria as rotas de chat e comparação com as dependências do servidor.
+
+    Os argumentos opcionais permitem testar as rotas sem serviços externos.
+    Sem argumentos, carrega a configuração local sem sobrescrever o ambiente.
+    """
+    load_dotenv(Path.cwd() / ".env", interpolate=False)
+    fonte = consultar if consultar is not None else fonte_configurada()
+    modelo = os.environ.get("GEMINI_MODEL", "").strip() or MODELO_PADRAO
+
+    def interpretar_turno(entrada, cesta):
+        if interpretar is not None:
+            return interpretar(entrada, cesta)
+        llm = Gemini(os.environ.get("GEMINI_API_KEY", ""), modelo)
+        return llm.interpretar_cesta(entrada, cesta)
+
+    grafo = criar_grafo(interpretar_turno, fonte)
+    api = FastAPI(title="A Segunda Parada")
+
+    @api.exception_handler(ValueError)
+    async def erro_validacao(_requisicao, erro):
+        _LOG.warning("cesta_validacao_rejeitada tipo=%s", type(erro).__name__)
+        return JSONResponse(status_code=422, content={"detail": "Alteração de cesta inválida."})
+
+    def executar(cesta, mensagem):
+        identificador = uuid4().hex
+        evento = {"id": identificador, "horario": agora(), "entrada": mensagem,
+                  "antes": cesta.model_dump(), "modelo": modelo if mensagem else None,
+                  "fonte": getattr(fonte, "__name__", type(fonte).__name__)}
+        try:
+            turno = grafo.invoke({"cesta": cesta, "entrada": mensagem})
+        except (RuntimeError, ValueError, OSError) as erro:
+            evento.update(erro=type(erro).__name__)
+            _LOG.warning("cesta_turno %s", json.dumps(evento, ensure_ascii=False))
+            if isinstance(erro, ValueError):
+                raise
+            raise HTTPException(503, "Não foi possível consultar o serviço agora.") from None
+
+        resposta = {"id": identificador, "cesta": turno["cesta"].model_dump(),
+                    "pendencia": turno["pendencia"], "resposta": turno["resposta"],
+                    "resultado": turno.get("resultado")}
+        interpretacao = turno.get("alteracao")
+        evento.update(resposta, alteracao=interpretacao.model_dump() if interpretacao else None,
+                      ajustes=turno.get("ajustes", []))
+        _LOG.info("cesta_turno %s", json.dumps(evento, ensure_ascii=False))
+        return resposta
+
+    @api.post("/api/chat")
+    async def chat(turno: Turno) -> dict:
+        """Interpreta uma mensagem e devolve o novo estado e a resposta do grafo."""
+        return await asyncio.to_thread(executar, turno.cesta, turno.mensagem)
+
+    @api.post("/api/comparar")
+    async def comparar(cesta: Cesta) -> dict:
+        """Compara uma cesta preenchida sem chamar o Gemini."""
+        return await asyncio.to_thread(executar, cesta, None)
+
+    if (_FRONTEND / "index.html").is_file():
+        api.mount("/", StaticFiles(directory=_FRONTEND, html=True), name="frontend")
+    return api
+
+
+app = criar_api()

@@ -8,9 +8,13 @@ import sys
 from pathlib import Path
 from uuid import uuid4
 
+from dotenv import load_dotenv
+
 from segunda_parada.coletor import agora
-from segunda_parada.llm import Ollama
+from segunda_parada.llm import MODELO_PADRAO, Gemini
 from segunda_parada.pedidos import Pedido, PedidosColeta
+from segunda_parada.precos import fonte_configurada
+from segunda_parada.sessao import Cesta, criar_grafo
 
 _MENSAGENS = {
     "coleta": "Pedido de busca registrado para {produto} em {cidade}. A coleta não foi disparada.",
@@ -57,7 +61,7 @@ def _responder(interpretacao, pedidos, mensagens_usuario=""):
     return interpretacao["resposta"].strip() or "Como posso ajudar com sua compra?", []
 
 
-def _conversar(llm, pedidos, arquivo):
+def _conversar_pedidos(llm, pedidos, arquivo):
     historico = []
     produtos = pedidos.produtos()
     while True:
@@ -90,34 +94,74 @@ def _conversar(llm, pedidos, arquivo):
         print(f"Chatbot: {resposta}")
 
 
+def _conversar_cesta(grafo, arquivo):
+    cesta = Cesta()
+    while True:
+        try:
+            entrada = input("Você: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+        if entrada.casefold() == "sair":
+            return
+        if not entrada:
+            continue
+        evento = {"registrado_em": agora(), "entrada": entrada, "antes": cesta.model_dump()}
+        try:
+            turno = grafo.invoke({"cesta": cesta, "entrada": entrada})
+            cesta = turno["cesta"]
+            resposta = turno["resposta"]
+            evento.update(
+                alteracao=turno["alteracao"].model_dump(), cesta=cesta.model_dump(),
+                pendencia=turno["pendencia"], resultado=turno.get("resultado"),
+                ajustes=turno.get("ajustes", []),
+            )
+        except (RuntimeError, ValueError) as erro:
+            resposta = str(erro)
+            evento["erro"] = resposta
+        evento["resposta"] = resposta
+        arquivo.write(json.dumps(evento, ensure_ascii=False) + "\n")
+        arquivo.flush()
+        print(f"Chatbot: {resposta}")
+
+
 def main() -> int:
     """Inicia a conversa com o LLM e registra interpretações e decisões.
 
     Returns:
-        Zero após encerrar a conversa ou um se a sessão não puder ser gravada.
+        Zero após encerrar a conversa ou um se a configuração ou sessão falhar.
 
     Raises:
         SystemExit: Se argparse exibir ajuda ou rejeitar as opções.
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--saida", type=Path, default=Path("output/chatbot"))
-    parser.add_argument("--modelo", default=os.environ.get("OLLAMA_MODEL", "llama3"))
-    parser.add_argument("--ollama-url", default=os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434"))
+    parser.add_argument("--modelo", help="Sobrescreve GEMINI_MODEL.")
+    parser.add_argument("--pedidos", action="store_true", help="Abre o fluxo antigo de pedidos.")
     args = parser.parse_args()
-    url = args.ollama_url
-    if "://" not in url:
-        url = "http://" + url
+    load_dotenv(Path.cwd() / ".env", interpolate=False)
+    modelo = args.modelo or os.environ.get("GEMINI_MODEL", "").strip() or MODELO_PADRAO
     try:
-        pedidos = PedidosColeta()
+        llm = Gemini(os.environ.get("GEMINI_API_KEY", ""), modelo)
+        fonte = fonte_configurada() if not args.pedidos else None
+    except ValueError as erro:
+        print(f"Falha na configuração do chatbot: {erro}", file=sys.stderr)
+        return 1
+    try:
         args.saida.mkdir(parents=True, exist_ok=True)
         caminho = args.saida / f"sessao-{uuid4().hex}.jsonl"
         with caminho.open("x", encoding="utf-8") as arquivo:
             arquivo.write(json.dumps({
-                "modo": "llm_ollama", "modelo": args.modelo, "versao_regras": 2,
+                "modo": "pedidos" if args.pedidos else "cesta_langgraph",
+                "modelo": modelo, "versao_regras": 3,
+                "fonte": fonte.__name__ if fonte else None,
                 "iniciado_em": agora(),
             }) + "\n")
-            print(f"Chatbot com {args.modelo}. Digite sua mensagem ou 'sair'. Registro: {caminho}")
-            _conversar(Ollama(url, args.modelo), pedidos, arquivo)
+            print(f"Chatbot com {modelo}. Digite sua mensagem ou 'sair'. Registro: {caminho}")
+            if args.pedidos:
+                _conversar_pedidos(llm, PedidosColeta(), arquivo)
+            else:
+                _conversar_cesta(criar_grafo(llm.interpretar_cesta, fonte), arquivo)
     except (OSError, json.JSONDecodeError) as erro:
         print(f"Falha ao iniciar ou registrar a conversa: {erro}", file=sys.stderr)
         return 1
