@@ -64,7 +64,7 @@ type ResultadoServidor = {
 	cobertura: { filial: string; endereco: string; faltantes: { produto: string }[] }[];
 	ajuste?: {
 		status: string;
-		plano: { total_centavos: number; trocas: { produto: string; de: string; para: string }[] } | null;
+		plano: { total_centavos: number; compras: CompraServidor[]; trocas: { produto: string; de: string; para: string }[] } | null;
 		excesso_minimo_centavos?: number;
 		alternativa_condicional: { taxa_maxima_centavos: number } | null;
 	};
@@ -121,6 +121,25 @@ const filial = (nome: string, endereco?: string) =>
 	endereco ? `${nome} — ${endereco}` : nome;
 
 export function receberResultado(dados: ResultadoServidor, cesta: Cesta): Resultado {
+	const linhasCompra = (compras: CompraServidor[]) =>
+		compras.map((compra, indice) => {
+			const item = cesta.itens[indice];
+			return {
+				itemId: item.id,
+				produto: compra.produto,
+				marca: compra.marca,
+				solicitado: `${item.quantidade} ${item.unidade}`,
+				embalagem: `${compra.quantidade} ${compra.unidade}`,
+				embalagens: compra.embalagens,
+				preco: compra.preco_centavos,
+				subtotal: compra.subtotal_centavos,
+				filial: filial(compra.filial, compra.endereco),
+				fonte: compra.fonte ?? dados.origem.fonte,
+				data: compra.observado_em ?? dados.origem.data,
+				registro: compra.registro_csv,
+				lote: compra.lote_id ?? dados.origem.lote_id,
+			};
+		});
 	const planos: Plano[] = [];
 	for (const lojas of [1, 2] as const) {
 		const plano = dados.planos[lojas];
@@ -130,24 +149,7 @@ export function receberResultado(dados: ResultadoServidor, cesta: Cesta): Result
 			produtos: plano.subtotal_centavos,
 			deslocamento: plano.taxa_centavos,
 			total: plano.total_centavos,
-			linhas: plano.compras.map((compra, indice) => {
-				const item = cesta.itens[indice];
-				return {
-					itemId: item.id,
-					produto: compra.produto,
-					marca: compra.marca,
-					solicitado: `${item.quantidade} ${item.unidade}`,
-					embalagem: `${compra.quantidade} ${compra.unidade}`,
-					embalagens: compra.embalagens,
-					preco: compra.preco_centavos,
-					subtotal: compra.subtotal_centavos,
-					filial: filial(compra.filial, compra.endereco),
-					fonte: compra.fonte ?? dados.origem.fonte,
-					data: compra.observado_em ?? dados.origem.data,
-					registro: compra.registro_csv,
-					lote: compra.lote_id ?? dados.origem.lote_id,
-				};
-			}),
+			linhas: linhasCompra(plano.compras),
 		});
 	}
 	return {
@@ -167,7 +169,14 @@ export function receberResultado(dados: ResultadoServidor, cesta: Cesta): Result
 			faltantes: linha.faltantes.map(({ produto }) => produto),
 		})),
 		orcamento: centavos(cesta.orcamento),
-		ajuste: dados.ajuste,
+		ajuste: dados.ajuste && {
+			...dados.ajuste,
+			plano: dados.ajuste.plano && {
+				total_centavos: dados.ajuste.plano.total_centavos,
+				trocas: dados.ajuste.plano.trocas,
+				linhas: linhasCompra(dados.ajuste.plano.compras),
+			},
+		},
 	};
 }
 

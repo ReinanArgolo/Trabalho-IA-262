@@ -63,13 +63,13 @@ function Destaque({ resultado }: { resultado: Resultado }) {
 }
 
 function ListaPlano({
-	plano,
+	linhas,
 	resultado,
 }: {
-	plano: Plano;
+	linhas: Plano["linhas"];
 	resultado: Resultado;
 }) {
-	const filiais = [...new Set(plano.linhas.map(({ filial }) => filial))];
+	const filiais = [...new Set(linhas.map(({ filial }) => filial))];
 
 	return filiais.map((filial) => (
 		<section className={estilos.filial} key={filial}>
@@ -80,7 +80,7 @@ function ListaPlano({
 				)}
 			</h3>
 			<ul className={estilos.linhasCompra}>
-				{plano.linhas
+				{linhas
 					.filter((linha) => linha.filial === filial)
 					.map((linha) => (
 						<li key={linha.itemId}>
@@ -155,6 +155,9 @@ export function ResultadoCompra({
 }) {
 	const tituloCompra = useId();
 	const planos = resultado.planos;
+	const ajustado = resultado.ajuste?.status === "dentro_do_orcamento" && resultado.ajuste.plano?.trocas.length
+		? resultado.ajuste.plano
+		: null;
 	const { menor: padrao } = resumirPlanos(planos);
 	const [lojas, selecionar] = useState(padrao?.lojas);
 	const selecionado = planos.find((plano) => plano.lojas === lojas);
@@ -167,8 +170,14 @@ export function ResultadoCompra({
 					resultado.
 				</p>
 			)}
-			<Destaque resultado={resultado} />
+			{ajustado ? (
+				<header className={estilos.destaque}>
+					<p className={estilos.sobretitulo}>Comparação em {resultado.cidade}</p>
+					<h2>Onde comprar com as trocas de marca</h2>
+				</header>
+			) : <Destaque resultado={resultado} />}
 			<Ajuste resultado={resultado} />
+			{ajustado && <ListaPlano linhas={ajustado.linhas} resultado={resultado} />}
 			{resultado.semCatalogo > 0 && (
 				<p className={estilos.aviso}>
 					{resultado.semCatalogo} observações do lote não entraram no cálculo
@@ -177,7 +186,7 @@ export function ResultadoCompra({
 			)}
 			{planos.length > 0 ? (
 				<details className={estilos.detalhesResultado}>
-					<summary>Ver preços e lista por loja</summary>
+					<summary>{ajustado ? "Ver preços da cesta com as marcas originais" : "Ver preços e lista por loja"}</summary>
 					<div className={estilos.conteudoDetalhes}>
 						<section
 							className={estilos.comparacao}
@@ -237,14 +246,14 @@ export function ResultadoCompra({
 								)}
 							</div>
 							{selecionado && (
-								<ListaPlano plano={selecionado} resultado={resultado} />
+								<ListaPlano linhas={selecionado.linhas} resultado={resultado} />
 							)}
 						</section>
 					</div>
 				</details>
 			) : (
 				<section className={estilos.compras}>
-					<h2>Cobertura parcial</h2>
+					<h2>{ajustado ? "Indisponível com as marcas originais" : "Cobertura parcial"}</h2>
 					{resultado.faltantes.length > 0 ? (
 						<ul className={estilos.lacunas}>
 							{resultado.faltantes.map(({ itemId, nome, motivo }) => (

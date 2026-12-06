@@ -55,6 +55,7 @@ export interface Resultado {
 		status: string;
 		plano: {
 			total_centavos: number;
+			linhas: LinhaCompra[];
 			trocas: { produto: string; de: string; para: string }[];
 		} | null;
 		excesso_minimo_centavos?: number;
