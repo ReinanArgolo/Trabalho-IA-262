@@ -75,7 +75,7 @@ class Alteracao(BaseModel):
     limpar: bool = False
     limpar_orcamento: bool = False
     limpar_taxa: bool = False
-    mensagem: Annotated[str, Field(max_lenght=300)] | None = None
+    mensagem: Annotated[str, Field(max_length=300)] | None = None
 
 
 class EstadoTurno(TypedDict, total=False):
@@ -238,8 +238,6 @@ def _texto(resultado):
         destino = ", ".join(dict.fromkeys(_nome_filial(compra) for compra in plano["compras"]))
         linhas.append(f"{numero} {'filial' if numero == 1 else 'filiais'} ({destino}): {custo}.")
         for compra in plano["compras"]:
-            # mudança
-           for compra in plano["compras"]:
             medidas = ""
             if "solicitado" in compra and "comprado" in compra and "unidade_base" in compra:
                 base = compra["unidade_base"]

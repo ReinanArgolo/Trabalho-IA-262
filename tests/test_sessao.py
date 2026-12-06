@@ -119,24 +119,23 @@ class SessaoTest(unittest.IsolatedAsyncioTestCase):
         )
 
     def test_separa_produto_e_variante_dos_itens_do_piloto(self):
-     """Normalize nomes compostos do piloto sem perder a variante explícita."""
-     alteracao = Alteracao(acao="atualizar", cidade="Itabuna", itens=[
-         {"produto": "macarrão espaguete", "quantidade": "500", "unidade": "g"},
-         {"produto": "óleo de soja", "quantidade": "900", "unidade": "mL"},
-     ])
-     grafo = criar_grafo(Mock(return_value=alteracao), lote_simulado)
-     turno = grafo.invoke({
-         "cesta": Cesta(),
-         "entrada": "Quero 500 g de macarrão espaguete e 900 mL de óleo de soja em Itabuna.",
-     })
-     itens = {item.produto: item.variante for item in turno["cesta"].itens}
-     self.assertEqual(itens, {"macarrão": "espaguete", "óleo": "de soja"})
+        """Normalize nomes compostos do piloto sem perder a variante explícita."""
+        alteracao = Alteracao(acao="atualizar", cidade="Itabuna", itens=[
+            {"produto": "macarrão espaguete", "quantidade": "500", "unidade": "g"},
+            {"produto": "óleo de soja", "quantidade": "900", "unidade": "mL"},
+        ])
+        grafo = criar_grafo(Mock(return_value=alteracao), lote_simulado)
+        turno = grafo.invoke({
+            "cesta": Cesta(),
+            "entrada": "Quero 500 g de macarrão espaguete e 900 mL de óleo de soja em Itabuna.",
+        })
+        itens = {item.produto: item.variante for item in turno["cesta"].itens}
+        self.assertEqual(itens, {"macarrão": "espaguete", "óleo": "de soja"})
 
-
-     def test_limpa_taxa_e_orcamento_sem_perder_a_cesta(self):
-         """Remova taxa e orçamento mantendo os itens e sem presumir deslocamento grátis."""
-         cesta_inicial = Cesta(
-             cidade="Itabuna",
+    def test_limpa_taxa_e_orcamento_sem_perder_a_cesta(self):
+        """Remova taxa e orçamento mantendo os itens e sem presumir deslocamento grátis."""
+        cesta_inicial = Cesta(
+            cidade="Itabuna",
             itens=[
                 {"produto": "leite", "quantidade": "1", "unidade": "L"},
                 {"produto": "feijão", "quantidade": "1", "unidade": "kg"},
@@ -144,25 +143,25 @@ class SessaoTest(unittest.IsolatedAsyncioTestCase):
             orcamento_centavos=1350,
             taxa_centavos=700,
         )
-         interpretar = Mock(side_effect=[
-             Alteracao(acao="atualizar", limpar_taxa=True),
-             Alteracao(acao="atualizar", limpar_orcamento=True),
-         ])
-         grafo = criar_grafo(interpretar, lote_simulado)
+        interpretar = Mock(side_effect=[
+            Alteracao(acao="atualizar", limpar_taxa=True),
+            Alteracao(acao="atualizar", limpar_orcamento=True),
+        ])
+        grafo = criar_grafo(interpretar, lote_simulado)
 
-         turno = grafo.invoke({"cesta": cesta_inicial, "entrada": "Ainda não sei o deslocamento."})
-         self.assertIsNone(turno["cesta"].taxa_centavos)
-         self.assertEqual(turno["cesta"].orcamento_centavos, 1350)
-         self.assertIsNone(turno["resultado"]["planos"][2]["taxa_centavos"])
-         self.assertIn("falta informar o deslocamento", turno["resposta"])
-         self.assertIn("empata em R$ 1,00", turno["resposta"])
-         self.assertIn("ajuste", turno["resultado"])
+        turno = grafo.invoke({"cesta": cesta_inicial, "entrada": "Ainda não sei o deslocamento."})
+        self.assertIsNone(turno["cesta"].taxa_centavos)
+        self.assertEqual(turno["cesta"].orcamento_centavos, 1350)
+        self.assertIsNone(turno["resultado"]["planos"][2]["taxa_centavos"])
+        self.assertIn("falta informar o deslocamento", turno["resposta"])
+        self.assertIn("empata em R$ 1,00", turno["resposta"])
+        self.assertIn("ajuste", turno["resultado"])
 
-         turno = grafo.invoke({"cesta": turno["cesta"], "entrada": "Esquece o orçamento."})
-         self.assertIsNone(turno["cesta"].orcamento_centavos)
-         self.assertIsNone(turno["cesta"].taxa_centavos)
-         self.assertNotIn("ajuste", turno["resultado"])
-         self.assertEqual([item.produto for item in turno["cesta"].itens], ["leite", "feijão"])
+        turno = grafo.invoke({"cesta": turno["cesta"], "entrada": "Esquece o orçamento."})
+        self.assertIsNone(turno["cesta"].orcamento_centavos)
+        self.assertIsNone(turno["cesta"].taxa_centavos)
+        self.assertNotIn("ajuste", turno["resultado"])
+        self.assertEqual([item.produto for item in turno["cesta"].itens], ["leite", "feijão"])
 
     def test_responde_conversa_livre_sem_alterar_cesta_nem_consultar_precos(self):
         """Responda saudações ou dúvidas sem perder a cesta nem consultar preços."""

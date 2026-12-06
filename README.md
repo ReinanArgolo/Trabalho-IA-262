@@ -91,11 +91,26 @@ para preços simulados no modo Neon.
 3. **Publicar o app para a demonstração.** Defina a hospedagem do FastAPI,
    publique o build do front-end com a API e configure as credenciais de
    demonstração no servidor, usando uma conexão Neon só de leitura.
-4. **Implementar as etapas de aprendizagem.** Treine e avalie ID3 com pares
-   rotulados quando não houver GTIN e separe produtos inteiros para o teste.
-   Use K-Means para demonstrar perfis com dados simulados; conclusões sobre
-   lojas reais dependem de observações de várias semanas. Nenhum dos dois
-   substitui preços ausentes.
+4. **Aplicar os modelos nos dados reais revisados.** Os módulos de árvore de
+   decisão (`segunda_parada.id3`) e clusterização (`segunda_parada.kmeans`)
+   estão implementados e validados por testes unitários. Após a revisão do
+   item 1, execute o treino do ID3 sobre os pares rotulados reais sem GTIN
+   isolando produtos inteiros no teste; conclusões do K-Means sobre lojas reais
+   dependem de observações de várias semanas.
+
+## Etapas de aprendizagem (ID3 e K-Means)
+
+- **Árvore de Decisão ID3 (`segunda_parada/id3.py`):** Implementa indução
+  recursiva por entropia de Shannon e ganho de informação, extração de
+  atributos discretos normalizando acentos para pares `(observação, item do
+  catálogo)`, fallback determinístico para valores não vistos no treino,
+  separação de treino/teste isolando produtos inteiros e métricas de avaliação
+  (acurácia, precisão, revocação e F1).
+- **Clusterização K-Means (`segunda_parada/kmeans.py`):** Extrai indicadores
+  das filiais por cidade (`extrair_perfis_filiais` — índice de preço relativo e
+  cobertura de produtos), normaliza as escalas via Min-Max e agrupa as lojas em
+  $k$ clusters determinísticos (`agrupar_perfis_filiais`). Nenhum dos dois
+  algoritmos substitui preços ausentes nem cria vínculos automáticos sem revisão.
 
 ## Credenciais da equipe
 
@@ -190,3 +205,4 @@ compartilhado no Neon, o esquema e [como importar um lote sem duplicar
 observações](docs/modelo-banco.md#importar-uma-coleta).
 Para executar a coleta e a carga sem digitar a senha a cada vez, configure
 [a conexão no arquivo local](docs/modelo-banco.md#configurar-o-acesso-no-env).
+
