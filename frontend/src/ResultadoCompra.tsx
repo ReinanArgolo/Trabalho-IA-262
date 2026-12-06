@@ -126,10 +126,14 @@ function Ajuste({ resultado }: { resultado: Resultado }) {
 		ajuste.status === "depende_do_deslocamento" &&
 		ajuste.alternativa_condicional
 	) {
+		const alternativa = ajuste.alternativa_condicional;
 		return (
 			<p className={estilos.aviso}>
-				Cabe no orçamento se o deslocamento custar até{" "}
-				{reais(ajuste.alternativa_condicional.taxa_maxima_centavos)}.
+				Produtos: {reais(alternativa.subtotal_centavos)}. Cabe no orçamento se o deslocamento custar até{" "}
+				{reais(alternativa.taxa_maxima_centavos)}.
+				{alternativa.trocas.map((troca) =>
+					` Trocar ${troca.produto} de ${troca.de} para ${troca.para}.`
+				)}
 			</p>
 		);
 	}
@@ -158,6 +162,10 @@ export function ResultadoCompra({
 	const ajustado = resultado.ajuste?.status === "dentro_do_orcamento" && resultado.ajuste.plano?.trocas.length
 		? resultado.ajuste.plano
 		: null;
+	const condicional = resultado.ajuste?.status === "depende_do_deslocamento"
+		? resultado.ajuste.alternativa_condicional
+		: null;
+	const recomendado = condicional ?? ajustado;
 	const { menor: padrao } = resumirPlanos(planos);
 	const [lojas, selecionar] = useState(padrao?.lojas);
 	const selecionado = planos.find((plano) => plano.lojas === lojas);
@@ -170,14 +178,14 @@ export function ResultadoCompra({
 					resultado.
 				</p>
 			)}
-			{ajustado ? (
+			{recomendado ? (
 				<header className={estilos.destaque}>
 					<p className={estilos.sobretitulo}>Comparação em {resultado.cidade}</p>
-					<h2>Onde comprar com as trocas de marca</h2>
+					<h2>{condicional ? "Onde comprar se o deslocamento couber no orçamento" : "Onde comprar com as trocas de marca"}</h2>
 				</header>
 			) : <Destaque resultado={resultado} />}
 			<Ajuste resultado={resultado} />
-			{ajustado && <ListaPlano linhas={ajustado.linhas} resultado={resultado} />}
+			{recomendado && <ListaPlano linhas={recomendado.linhas} resultado={resultado} />}
 			{resultado.semCatalogo > 0 && (
 				<p className={estilos.aviso}>
 					{resultado.semCatalogo} observações do lote não entraram no cálculo
@@ -186,7 +194,7 @@ export function ResultadoCompra({
 			)}
 			{planos.length > 0 ? (
 				<details className={estilos.detalhesResultado}>
-					<summary>{ajustado ? "Ver preços da cesta com as marcas originais" : "Ver preços e lista por loja"}</summary>
+					<summary>{recomendado?.trocas.length ? "Ver preços da cesta com as marcas originais" : "Ver preços e lista por loja"}</summary>
 					<div className={estilos.conteudoDetalhes}>
 						<section
 							className={estilos.comparacao}
@@ -253,7 +261,7 @@ export function ResultadoCompra({
 				</details>
 			) : (
 				<section className={estilos.compras}>
-					<h2>{ajustado ? "Indisponível com as marcas originais" : "Cobertura parcial"}</h2>
+					<h2>{recomendado?.trocas.length ? "Indisponível com as marcas originais" : "Cobertura parcial"}</h2>
 					{resultado.faltantes.length > 0 ? (
 						<ul className={estilos.lacunas}>
 							{resultado.faltantes.map(({ itemId, nome, motivo }) => (

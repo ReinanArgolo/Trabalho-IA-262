@@ -66,7 +66,12 @@ type ResultadoServidor = {
 		status: string;
 		plano: { total_centavos: number; compras: CompraServidor[]; trocas: { produto: string; de: string; para: string }[] } | null;
 		excesso_minimo_centavos?: number;
-		alternativa_condicional: { taxa_maxima_centavos: number } | null;
+		alternativa_condicional: {
+			taxa_maxima_centavos: number;
+			subtotal_centavos: number;
+			compras: CompraServidor[];
+			trocas: { produto: string; de: string; para: string }[];
+		} | null;
 	};
 };
 
@@ -152,6 +157,7 @@ export function receberResultado(dados: ResultadoServidor, cesta: Cesta): Result
 			linhas: linhasCompra(plano.compras),
 		});
 	}
+	const alternativa = dados.ajuste?.alternativa_condicional;
 	return {
 		cidade: dados.cidade,
 		lote: dados.origem.lote_id,
@@ -171,6 +177,12 @@ export function receberResultado(dados: ResultadoServidor, cesta: Cesta): Result
 		orcamento: centavos(cesta.orcamento),
 		ajuste: dados.ajuste && {
 			...dados.ajuste,
+			alternativa_condicional: alternativa ? {
+				taxa_maxima_centavos: alternativa.taxa_maxima_centavos,
+				subtotal_centavos: alternativa.subtotal_centavos,
+				trocas: alternativa.trocas,
+				linhas: linhasCompra(alternativa.compras),
+			} : null,
 			plano: dados.ajuste.plano && {
 				total_centavos: dados.ajuste.plano.total_centavos,
 				trocas: dados.ajuste.plano.trocas,

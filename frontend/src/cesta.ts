@@ -59,7 +59,12 @@ export interface Resultado {
 			trocas: { produto: string; de: string; para: string }[];
 		} | null;
 		excesso_minimo_centavos?: number;
-		alternativa_condicional: { taxa_maxima_centavos: number } | null;
+		alternativa_condicional: {
+			taxa_maxima_centavos: number;
+			subtotal_centavos: number;
+			linhas: LinhaCompra[];
+			trocas: { produto: string; de: string; para: string }[];
+		} | null;
 	};
 	planos: Plano[];
 	faltantes: { itemId: number; nome: string; motivo: string }[];
