@@ -191,7 +191,7 @@ export function PreviaCesta({
 	useEffect(() => {
 		if (problema || vazia || !cesta.cidade) return;
 		const abortar = new AbortController();
-		consultar(cesta, undefined, abortar.signal)
+		consultar(cesta, undefined, abortar.signal, false)
 			.then((turno) => {
 				const resultado = turno.resultado
 					? receberResultado(turno.resultado, cesta)

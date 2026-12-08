@@ -57,6 +57,33 @@ class CestaTest(unittest.TestCase):
         self.assertFalse(resultado["planos"])
         self.assertEqual(resultado["sem_oferta"], self.dados["itens"][:1])
 
+    def test_pacotes_contam_embalagens_e_lacunas_mostram_precos_parciais(self):
+        """Calcule dois pacotes sem confundir embalagem com unidades avulsas."""
+        dados = {**self.dados, "itens": [
+            {"produto": "macarrão", "quantidade": 2, "unidade": "pct"},
+            {"produto": "pão", "quantidade": 1, "unidade": "pct"},
+        ]}
+        resultado = comparar_cesta(**dados)
+        self.assertFalse(resultado["planos"])
+        self.assertEqual(resultado["sem_oferta"], dados["itens"][1:])
+        parcial, = resultado["ofertas_parciais"]
+        compra = parcial["compra"]
+        self.assertEqual(parcial["indice"], 0)
+        self.assertEqual((compra["solicitado"], compra["unidade_solicitada"]), (2, "pct"))
+        self.assertEqual((compra["embalagens"], compra["comprado"], compra["subtotal_centavos"]),
+                         (2, 1000, 1000))
+
+    def test_outras_marcas_nao_substituem_marca_exigida(self):
+        """Mostre marcas disponíveis, sem incluí-las no plano da cesta original."""
+        produto = {"produto": "macarrão", "quantidade": 2, "unidade": "pct",
+                   "marca": "Inexistente"}
+        resultado = comparar_cesta(**{**self.dados, "itens": [produto]})
+        self.assertFalse(resultado["planos"])
+        self.assertFalse(resultado["ofertas_parciais"])
+        alternativa, = resultado["outras_marcas"]
+        self.assertEqual(alternativa["marca_pedida"], "Inexistente")
+        self.assertTrue(alternativa["marcas_disponiveis"])
+
     def test_mesmo_nome_nao_funde_filiais_distintas(self):
         """Separe duas lojas homônimas pelo ID, não pelo rótulo exibido."""
         leite, feijao = self.dados["itens"][:2]

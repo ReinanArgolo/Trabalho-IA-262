@@ -8,6 +8,7 @@ import sys
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 URL = "https://precodahora.ba.gov.br/"
@@ -39,6 +40,15 @@ cards => cards.map(card => {
     };
 })
 """
+
+
+class _VerificacaoPortal(RuntimeError):
+    """Identifica a exigência de confirmação humana antes de novas consultas."""
+
+
+def _verificar_desafio(url):
+    if urlsplit(url).path.rstrip("/") == "/challenge":
+        raise _VerificacaoPortal("O portal exigiu verificação humana para continuar.")
 
 
 def normalizar(texto):
@@ -85,7 +95,11 @@ def extrair_observacao(cartao, cidade, termo, lote_id, coletado_em):
     if normalizar(municipio) != normalizar(cidade):
         return None, "filial_fora_do_municipio"
 
-    preco = re.fullmatch(r"R\$\s*(\d{1,3}(?:\.\d{3})+|\d+),(\d{2})", cartao["preco"])
+    preco = re.fullmatch(
+        r"R\$\s*(\d{1,3}(?:\.\d{3})+|\d+),(\d{2})"
+        r"(?:\s*((?:/|por\s+)(?:\s*kg|\s*embalagem|\s*pacote)))?",
+        cartao["preco"], flags=re.IGNORECASE,
+    )
     if not preco or not cartao["descricao"] or not cartao["loja"] or not cartao["venda"]:
         return None, "cartao_incompleto"
     centavos = int(preco[1].replace(".", "")) * 100 + int(preco[2])
@@ -101,27 +115,53 @@ def extrair_observacao(cartao, cidade, termo, lote_id, coletado_em):
     # Só inferir o tamanho se houver uma única medida e não for um multipack.
     descricao = cartao["descricao"]
     medidas = re.findall(
-        r"(\d+(?:[,.]\d+)?)\s*(kg|ml|g|l)\b", descricao, flags=re.IGNORECASE,
+        r"(\d+(?:[,.]\d+)?)\s*(kg|ml|gr?|l)\b", descricao, flags=re.IGNORECASE,
     )
     quantidade, unidade = "", ""
     if len(medidas) == 1 and not re.search(r"\d\s*[x×]\s*\d", descricao, re.IGNORECASE):
         quantidade, unidade = medidas[0]
+    unidade = unidade.lower()
     return {
         "lote_id": lote_id, "cidade": cidade, "municipio_ibge": CIDADES[cidade],
         "consulta": termo, "descricao_original": descricao, "gtin": gtin,
-        "quantidade_embalagem": quantidade.replace(",", "."), "unidade_embalagem": unidade.lower(),
+        "quantidade_embalagem": quantidade.replace(",", "."),
+        "unidade_embalagem": "g" if unidade == "gr" else unidade,
         "loja": cartao["loja"], "endereco": endereco, "preco_centavos": centavos,
-        "referencia_venda_exibida": cartao["venda"], "coletado_em": coletado_em,
+        "referencia_venda_exibida": " · ".join(filter(None, (cartao["venda"], preco[3]))),
+        "coletado_em": coletado_em,
         "fonte": URL,
     }, None
 
 
-def preparar_cidade(page, cidade):
+def _clicar_sem_avisos(page, alvo, eventos):
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+    try:
+        alvo.click(timeout=3500)
+    except PlaywrightTimeout:
+        anuncios = (
+            page.locator("#modal-baixar-app").get_by_role("button", name="Fechar").first,
+            page.locator("#modal-popup-manutencao [data-bs-dismiss=modal]").first,
+        )
+        fechou = False
+        for fechar in anuncios:
+            if fechar.is_visible():
+                fechar.click()
+                fechou = True
+        if not fechou:
+            raise
+        if eventos is not None:
+            eventos.append({"motivo": "aviso_tardio_fechado", "registrado_em": agora()})
+        alvo.click()
+
+
+def preparar_cidade(page, cidade, *, eventos=None):
     """Seleciona no portal o município usado pela consulta atual.
 
     Args:
         page: Página Playwright que será configurada.
         cidade: Município que deve ficar selecionado.
+        eventos: Lista opcional que registra avisos fechados durante a seleção.
 
     Raises:
         RuntimeError: Se o portal estiver indisponível ou selecionar outro
@@ -131,51 +171,51 @@ def preparar_cidade(page, cidade):
     from playwright.sync_api import expect
 
     resposta = page.goto(URL, wait_until="load")
+    _verificar_desafio(page.url)
     if resposta is None or not resposta.ok:
         codigo = resposta.status if resposta else "sem resposta"
         raise RuntimeError(f"Portal indisponível: {codigo}")
 
-    manutencao = page.locator("#modal-popup-manutencao [data-bs-dismiss=modal]").first
-    if manutencao.count():
-        try:
-            manutencao.wait_for(state="visible", timeout=2500)
-        except PlaywrightTimeout:
-            pass  # O portal pode manter o aviso no HTML sem abrir o modal.
-        else:
-            manutencao.click()
-
     opcoes = page.locator(".btn-options")
     localizacao = page.get_by_role("button", name="LOCALIZAÇÃO")
-    opcoes.click()
+    _clicar_sem_avisos(page, opcoes, eventos)
     try:
         expect(localizacao).to_be_in_viewport(timeout=3000)
     except AssertionError:
         # Um clique prematuro pode acontecer antes de o menu responder ao JS.
-        if manutencao.is_visible():
-            manutencao.click()
-        opcoes.click()
-    localizacao.click()
-    page.locator("#add-center").click()
+        _clicar_sem_avisos(page, opcoes, eventos)
+    _clicar_sem_avisos(page, localizacao, eventos)
+    centro = page.get_by_role("button", name="Usar centro do município")
     campo = page.locator(".sbar-municipio")
-    campo.click()
+    _clicar_sem_avisos(page, centro, eventos)
+    try:
+        campo.wait_for(state="visible", timeout=2500)
+    except PlaywrightTimeout:
+        # O Bootstrap pode ignorar a troca de janela durante a animação de abertura.
+        if not centro.is_visible():
+            raise
+        _clicar_sem_avisos(page, centro, eventos)
+        campo.wait_for(state="visible")
+    _clicar_sem_avisos(page, campo, eventos)
     prefixo = normalizar(cidade[:4])
     campo.fill(prefixo[:3])
     campo.press(prefixo[3])
     opcao = page.locator(f'#sugerir-municipios .set-mun[data-codigo="{CIDADES[cidade]}"]')
-    opcao.click()
+    _clicar_sem_avisos(page, opcao, eventos)
     if normalizar(campo.input_value()) != normalizar(cidade):
         raise RuntimeError(f"Município selecionado não corresponde a {cidade}.")
-    page.locator("#aplicar:not(.disabled)").click()
+    _clicar_sem_avisos(page, page.locator("#aplicar:not(.disabled)"), eventos)
     page.locator("#modal-regions").wait_for(state="hidden")
 
 
-def consultar(page, cidade, termo):
+def consultar(page, cidade, termo, *, eventos=None):
     """Executa uma busca e extrai os cartões visíveis na primeira página.
 
     Args:
         page: Página Playwright já configurada para o município.
         cidade: Município usado para validar o cabeçalho dos resultados.
         termo: GTIN ou descrição a pesquisar.
+        eventos: Lista opcional para registrar reenvios do formulário.
 
     Returns:
         Lista de dicionários com os dados brutos dos cartões encontrados.
@@ -183,17 +223,40 @@ def consultar(page, cidade, termo):
     Raises:
         playwright.sync_api.TimeoutError: Se o portal não confirmar a busca
             e o município ou não exibir os cartões esperados.
+        RuntimeError: Se o portal exigir confirmação humana.
     """
-    busca = page.locator(BUSCA).first
-    busca.fill(termo)
-    if busca.get_attribute("id") == "fake-sbar":
-        page.locator("#fake-sbar-btn").click()
-    else:
-        busca.press("Enter")
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
-    resumo = page.get_by_text(RESUMO).filter(has_text=termo)
+    busca = page.locator(BUSCA).first
+    url_inicial = page.url
+
+    def enviar():
+        busca.fill(termo)
+        if busca.get_attribute("id") == "fake-sbar":
+            _clicar_sem_avisos(page, page.locator("#fake-sbar-btn"), eventos)
+        else:
+            busca.press("Enter")
+
+    cabecalho = page.get_by_text(RESUMO)
+    # O portal pode ecoar a busca com a grafia sem acentos.
+    resumo = cabecalho.filter(has_text=termo).or_(cabecalho.filter(has_text=normalizar(termo)))
     sem_resultados = page.get_by_text(SEM_RESULTADOS)
-    resumo.or_(sem_resultados).locator("visible=true").first.wait_for()
+    confirmacao = resumo.or_(sem_resultados).locator("visible=true").first
+    enviar()
+    try:
+        confirmacao.wait_for(timeout=6500)
+    except PlaywrightTimeout:
+        _verificar_desafio(page.url)
+        # O formulário inicial pode aceitar o clique sem navegar nem iniciar a pesquisa.
+        if page.url == url_inicial and busca.is_visible():
+            if eventos is not None:
+                eventos.append({"motivo": "formulario_sem_confirmacao", "registrado_em": agora()})
+            enviar()
+        try:
+            confirmacao.wait_for()
+        except PlaywrightTimeout:
+            _verificar_desafio(page.url)
+            raise
     page.get_by_text(
         re.compile(rf"centro\s+de\s+{re.escape(cidade)}\b", re.IGNORECASE)
     ).locator("visible=true").first.wait_for()
@@ -237,8 +300,10 @@ def coletar_consulta(page, item, lote_id):
         consulta.
     """
     cidade, termo = item["cidade"], item["consulta"]
-    preparar_cidade(page, cidade)
-    cartoes = consultar(page, cidade, termo)
+    envios = []
+    item["reenvios"] = envios
+    preparar_cidade(page, cidade, eventos=envios)
+    cartoes = consultar(page, cidade, termo, eventos=envios)
     item["cartoes"] = len(cartoes)
     item["coletado_em"] = agora()
     observacoes = {}
@@ -322,6 +387,7 @@ def coletar_lote(
     observacoes = []
     relatorio = {"lote_id": lote_id, "consultas": []}
     falhou = False
+    verificacao = None
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=not visivel)
@@ -329,11 +395,18 @@ def coletar_lote(
                 for termo in termos:
                     item = {"cidade": cidade, "consulta": termo, "descartados": {}}
                     relatorio["consultas"].append(item)
+                    if verificacao:
+                        item.update(status="erro", motivo="verificacao_portal", mensagem=verificacao)
+                        continue
                     page = browser.new_page()
                     page.set_default_timeout(20000)
                     try:
                         # Um contexto novo isola a cidade e os resultados da consulta anterior.
                         observacoes.extend(coletar_consulta(page, item, lote_id))
+                    except _VerificacaoPortal as erro:
+                        falhou = True
+                        verificacao = str(erro)
+                        item.update(status="erro", motivo="verificacao_portal", mensagem=verificacao)
                     except (PlaywrightError, RuntimeError) as erro:
                         falhou = True
                         item["status"] = "erro"

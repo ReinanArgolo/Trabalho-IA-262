@@ -1,12 +1,15 @@
 """Integra o chatbot à API Gemini com saída estruturada."""
 
 import json
+import logging
 import re
 from pathlib import Path
+from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 MODELO_PADRAO = "gemini-3.1-flash-lite"
+_LOG = logging.getLogger(__name__)
 _PRODUTOS_PILOTO = tuple(
     json.loads(Path(__file__).with_name("produtos_piloto.json").read_text(encoding="utf-8"))
 )
@@ -87,15 +90,32 @@ A cesta é contexto, não repita seus produtos ao mudar apenas cidade, orçament
 limite de lojas ou taxa da segunda parada. Omitir um campo preserva seu valor.
 Use atualizar para mudanças, comparar para solicitar cálculo e conversar quando
 não tiver pedido de cesta. Não invente preços, marcas, cidades ou quantidades.
+Pedidos para rever o total ou descobrir onde comprar a cesta atual usam comparar,
+sem repetir a lista. Para saudação ou dúvida sobre funcionamento, use conversar.
 Inclua todos os produtos mencionados na lista, mesmo que faltem quantidades.
 Use o nome de referência da lista do piloto quando for o mesmo produto, separando
 variante em campo próprio sem inventar subtipos não mencionados.
+Corrija erros de grafia evidentes pelo contexto para identificar o produto,
+sem trocar o que a pessoa quer comprar. Para cada produto novo, proponha
+até dois termos em termos_busca, do mais específico ao mais curto. Não inclua
+a quantidade comprada nos termos. Preserve variante, marca exigida e GTIN;
+para GTIN não proponha buscas por texto. Em edições só de quantidade, não
+repita os termos.
 Exemplos:
+- "6 pacotes de biscoito creamcraker": produto "biscoito", variante
+  "cream cracker", quantidade "6", unidade "pct", sem marca, termos_busca
+  ["biscoito cream cracker", "cream cracker"].
+- "um detergente neutro": produto "detergente", variante "neutro",
+  termos_busca ["detergente neutro"]. Não procure somente "detergente".
 - "quero comprar café e pão": atualizar, itens [{produto:"café"}, {produto:"pão"}].
 - "Em Ilhéus": atualizar, cidade "Ilhéus", sem itens.
 - "500 g de café e 6 unidades de pão": atualizar ambos com quantidade como texto
   ("500" e "6") e unidade "g" e "un". Use "L" ou "mL" para volumes.
 - "2 kg de arroz" é quantidade a comprar, não tamanho de pacote.
+- "2 pacotes de macarrão" é quantidade "2", unidade "pct", sem deduzir peso.
+  Use "pct" para contagens de pacotes ou embalagens, "un" para itens avulsos.
+- "um molho de tomate" ou "um sachê de molho de tomate" é uma embalagem:
+  quantidade "1", unidade "pct". Não troque molho por extrato de tomate.
 - "filé de peito de frango congelado": produto "peito de frango", variante
   "filé congelado". Preserve a variante explícita, não simplifique para "congelado".
 - "quero manter a marca do café": regra_marca obrigatoria, não invente marca;
@@ -111,6 +131,11 @@ Exemplos:
   orcamento_centavos.
 Se a pessoa ainda não informou cidade, não escolha. Se ela mencionar uma cidade
 fora do escopo ou solicitar as duas de uma vez, use fora_do_escopo ou duas_cidades.
+Extraia o destino da compra mesmo junto da lista: "Quero 500 g de café em
+itabuna" é cidade "Itabuna"; "na cidade de ilheus" é "Ilhéus". Se a pessoa
+disser "moro em Itabuna, mas quero comprar em Ilhéus", o destino é Ilhéus.
+Não confunda cidade de residência, origem do produto ou cidade negada com
+destino da compra. Não infira localização de "aqui" sem uma cidade na cesta.
 Quando usar acao="conversar", escreva uma resposta breve em português no campo
 mensagem sem inventar preços, totais, estoque ou buscas; para atualizar ou
 comparar, deixe mensagem de fora.
@@ -120,6 +145,21 @@ Nunca calcule totais ou diga que consultou dados: essa é uma tarefa do Python.
 
 class _RespostaInvalida(ValueError):
     """Sinaliza que o conteúdo do modelo não segue o contrato."""
+
+
+def _esquema_gemini(valor):
+    # O Gemini rejeita a combinação de limites aninhados; o Pydantic aplica
+    # todos eles após a resposta. Mantenha a estrutura e os tipos na geração.
+    palavra_chave_local = {
+        "title", "default", "minLength", "maxLength", "pattern",
+        "minItems", "maxItems", "minimum", "maximum",
+    }
+    if isinstance(valor, dict):
+        return {chave: _esquema_gemini(item) for chave, item in valor.items()
+                if chave not in palavra_chave_local}
+    if isinstance(valor, list):
+        return [_esquema_gemini(item) for item in valor]
+    return valor
 
 
 def _validar(dados: object) -> dict:
@@ -188,9 +228,10 @@ class Gemini:
         return _validar(self._gerar(contexto, historico, _ESQUEMA))
 
     def interpretar_cesta(self, entrada: str, cesta):
-        """Extrai somente alterações da mensagem atual em uma chamada ao Gemini.
+        """Extrai somente alterações da mensagem atual em uma chamada lógica ao Gemini.
 
-        Retorna uma Alteracao validada; propaga erros de transporte ou contrato.
+        Retorna uma Alteracao validada; repete uma indisponibilidade transitória
+        e propaga erros persistentes de transporte ou contrato.
         """
         from segunda_parada.sessao import Alteracao
 
@@ -200,7 +241,7 @@ class Gemini:
             f"Produtos de referência do piloto: {produtos}.\n"
             f"Cesta atual: {cesta.model_dump_json()}"
         )
-        esquema = Alteracao.model_json_schema()
+        esquema = _esquema_gemini(Alteracao.model_json_schema())
         dados = self._gerar(contexto, [{"role": "user", "content": entrada}], esquema)
         try:
             return Alteracao.model_validate(dados)
@@ -228,30 +269,43 @@ class Gemini:
         )
         # A credencial não deve ser encaminhada caso haja redirecionamento HTTP.
         requisicao.add_unredirected_header("x-goog-api-key", self._chave_api)
-        try:
-            with urlopen(requisicao, timeout=90) as resposta:
-                retorno = json.load(resposta)
-        except HTTPError as erro:
-            erro.close()
-            motivos = {
-                400: "Confira a chave, o modelo e a configuração da requisição.",
-                401: "Confira se a chave está ativa.",
-                403: "Confira se a chave tem acesso à API Gemini.",
-                404: "Confira se o modelo está disponível.",
-                429: "Confira a cota do projeto e tente novamente mais tarde.",
-            }
-            motivo = motivos.get(erro.code, "Tente novamente mais tarde.")
-            raise RuntimeError(f"Gemini retornou HTTP {erro.code}. {motivo}") from None
-        except (URLError, TimeoutError) as erro:
-            raise RuntimeError("Gemini indisponível ou tempo de resposta excedido.") from erro
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            raise ValueError("A API Gemini retornou um corpo inválido.") from None
+        retorno = self._enviar(requisicao)
         try:
             partes = retorno["candidates"][0]["content"]["parts"]
             conteudo = "".join(
                 parte["text"] for parte in partes if "text" in parte and not parte.get("thought")
             )
-            interpretacao = json.loads(conteudo)
+            return json.loads(conteudo)
         except (IndexError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
             raise ValueError("O Gemini não retornou uma interpretação estruturada.") from None
-        return interpretacao
+
+    def _enviar(self, requisicao):
+        for tentativa in range(2):
+            try:
+                return self._ler_resposta(requisicao)
+            except HTTPError as erro:
+                erro.close()
+                if tentativa == 0 and erro.code in (502, 503, 504):
+                    _LOG.warning("gemini_http=%d nova_tentativa=1", erro.code)
+                    sleep(0.75)
+                    continue
+                motivos = {
+                    400: "Confira a chave, o modelo e a configuração da requisição.",
+                    401: "Confira se a chave está ativa.",
+                    403: "Confira se a chave tem acesso à API Gemini.",
+                    404: "Confira se o modelo está disponível.",
+                    429: "Confira a cota do projeto e tente novamente mais tarde.",
+                }
+                motivo = motivos.get(erro.code, "Tente novamente mais tarde.")
+                raise RuntimeError(f"Gemini retornou HTTP {erro.code}. {motivo}") from None
+
+    def _ler_resposta(self, requisicao):
+        try:
+            with urlopen(requisicao, timeout=25) as resposta:
+                return json.load(resposta)
+        except HTTPError:
+            raise
+        except (URLError, TimeoutError) as erro:
+            raise RuntimeError("Gemini indisponível ou tempo de resposta excedido.") from erro
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise ValueError("A API Gemini retornou um corpo inválido.") from None

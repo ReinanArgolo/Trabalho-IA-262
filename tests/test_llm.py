@@ -26,6 +26,19 @@ class InterpretacaoLLMTest(unittest.TestCase):
         }
         self.llm = Gemini("chave-ficticia")
 
+    def test_repete_uma_indisponibilidade_temporaria(self):
+        """Repita HTTP 503 uma vez, sem exigir que a pessoa redigite o turno."""
+        dados = {"candidates": [{"content": {"parts": [{"text": '{"acao":"conversar"}'}]}}]}
+        erro = HTTPError("https://example.invalid", 503, "indisponível", {}, None)
+        resposta = io.BytesIO(json.dumps(dados).encode())
+        with (
+            patch("segunda_parada.llm.urlopen", side_effect=[erro, resposta]) as abrir,
+            patch("segunda_parada.llm.sleep"),
+        ):
+            alteracao = self.llm.interpretar_cesta("Olá", Cesta())
+        self.assertEqual(alteracao.acao, "conversar")
+        self.assertEqual(abrir.call_count, 2)
+
     def _interpretar(self, interpretacao):
         resposta = io.BytesIO(json.dumps({
             "candidates": [{"content": {"parts": [{"text": json.dumps(interpretacao)}]}}],
@@ -103,21 +116,26 @@ class InterpretacaoLLMTest(unittest.TestCase):
         self.assertEqual(com_gtin["termo_busca"], "0123456789012")
 
     def test_interpretar_cesta_envia_produtos_do_piloto_e_valida_alteracao(self):
-     """Inclua os nomes de referência do piloto no contexto enviado ao Gemini."""
-     alteracao = {
-         "acao": "atualizar",
-         "itens": [{"produto": "óleo", "variante": "de soja",
-                    "quantidade": "900", "unidade": "mL"}],
-     }
-     resposta = io.BytesIO(json.dumps({
-         "candidates": [{"content": {"parts": [{"text": json.dumps(alteracao)}]}}],
-     }).encode())
-     with patch("segunda_parada.llm.urlopen", return_value=resposta) as abrir:
-         resultado = self.llm.interpretar_cesta("Quero 900 mL de óleo de soja", Cesta())
-     corpo = json.loads(abrir.call_args.args[0].data)
-     instrucao = corpo["systemInstruction"]["parts"][0]["text"]
-     self.assertIn("Produtos de referência do piloto:", instrucao)
-     self.assertIn("farinha de trigo", instrucao)
-     self.assertIn("molho de tomate", instrucao)
-     self.assertIsInstance(resultado, Alteracao)
-     self.assertEqual(resultado.itens[0].produto, "óleo")
+        """Envia contexto e termos estruturados sem replicar limites locais."""
+        alteracao = {
+            "acao": "atualizar",
+            "itens": [{"produto": "óleo", "variante": "de soja",
+                       "quantidade": "900", "unidade": "mL", "termos_busca": ["óleo de soja"]}],
+        }
+        resposta = io.BytesIO(json.dumps({
+            "candidates": [{"content": {"parts": [{"text": json.dumps(alteracao)}]}}],
+        }).encode())
+        with patch("segunda_parada.llm.urlopen", return_value=resposta) as abrir:
+            resultado = self.llm.interpretar_cesta("Quero 900 mL de óleo de soja", Cesta())
+        abrir.assert_called_once()
+        corpo = json.loads(abrir.call_args.args[0].data)
+        instrucao = corpo["systemInstruction"]["parts"][0]["text"]
+        self.assertIn("Produtos de referência do piloto:", instrucao)
+        self.assertIn("farinha de trigo", instrucao)
+        self.assertIn("molho de tomate", instrucao)
+        definicoes = corpo["generationConfig"]["responseJsonSchema"]["$defs"]
+        campo = definicoes["EdicaoItem"]["properties"]["termos_busca"]
+        self.assertEqual(campo, {"type": "array", "items": {"type": "string"}})
+        self.assertIsInstance(resultado, Alteracao)
+        self.assertEqual(resultado.itens[0].produto, "óleo")
+        self.assertEqual(resultado.itens[0].termos_busca, ["óleo de soja"])

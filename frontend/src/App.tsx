@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
+	type Atualizacao,
 	type Cesta,
 	centavos,
 	type Cidade,
@@ -12,7 +13,7 @@ import {
 	type Resultado,
 	type Unidade,
 } from "./cesta";
-import { consultar, receberCesta, receberResultado } from "./api";
+import { consultar, consultarAtualizacoes, receberCesta, receberResultado } from "./api";
 import { PreviaCesta } from "./PreviaCesta";
 import { ResultadoCompra } from "./ResultadoCompra";
 import estilos from "./App.module.css";
@@ -160,6 +161,7 @@ function LinhaItem({
 						<option value="L">L</option>
 						<option value="mL">mL</option>
 						<option value="un">un.</option>
+						<option value="pct">pacote</option>
 					</select>
 				</label>
 			</div>
@@ -301,7 +303,7 @@ function Condicoes({
 
 type ConteudoMensagem =
 	| {
-			papel: "pessoa" | "assistente";
+			papel: "pessoa" | "assistente" | "buscando";
 			texto: string;
 	  }
 	| {
@@ -310,6 +312,14 @@ type ConteudoMensagem =
 			versao: number;
 	  };
 type Mensagem = ConteudoMensagem & { id: number };
+
+function buscaAtiva(busca: Atualizacao) {
+	return busca.status === "pendente" || busca.status === "em_coleta";
+}
+
+function buscaComPrecos(busca: Atualizacao) {
+	return busca.houve_observacoes || busca.status === "coletado" || busca.status === "encontrado";
+}
 
 export function App() {
 	const [cesta, setCesta] = useState<Cesta>(inicial);
@@ -325,6 +335,7 @@ export function App() {
 	const revisao = useRef(0);
 
 	const modal = useRef<HTMLDialogElement>(null);
+	const exploracao = useRef<HTMLDialogElement>(null);
 	const entrada = useRef<HTMLTextAreaElement>(null);
 	const ultimaMensagem = useRef<HTMLLIElement>(null);
 
@@ -351,6 +362,7 @@ export function App() {
 			id: proximaMensagem.current++,
 		}));
 		setConversa((atual) => [...atual, ...mensagens]);
+		return mensagens[0]?.id;
 	}
 
 	function responder(texto: string) {
@@ -359,6 +371,7 @@ export function App() {
 
 	function alterar(patch: Partial<Cesta>) {
 		revisao.current++;
+		setConversa((atual) => atual.filter((item) => item.papel !== "buscando"));
 		setCesta((atual) => ({ ...atual, ...patch }));
 		setPendencia(null);
 		setVersao((atual) => atual + 1);
@@ -405,6 +418,25 @@ export function App() {
 		setPendencia({ campo: `nome-${id}`, mensagem: "" });
 	}
 
+	async function acompanhar(buscas: Atualizacao[], requisicao: number) {
+		const prazo = Date.now() + 5 * 60_000;
+		while (buscas.some(buscaAtiva) && Date.now() < prazo) {
+			await new Promise((continuar) => setTimeout(continuar, 3000));
+			if (requisicao !== revisao.current) return;
+			const ids = buscas.flatMap((busca) => busca.id && buscaAtiva(busca) ? [busca.id] : []);
+			const estados = new Map(
+				(await consultarAtualizacoes(ids)).map((busca) => [busca.id, busca]),
+			);
+			buscas = buscas.map((busca) =>
+				buscaAtiva(busca) ? estados.get(busca.id) ?? { ...busca, status: "sem_status" } : busca,
+			);
+		}
+		if (requisicao !== revisao.current) return;
+		return buscas.map((busca) =>
+			buscaAtiva(busca) ? { ...busca, status: "prazo_excedido" } : busca,
+		);
+	}
+
 	async function comparar(texto?: string) {
 		if (consultando) return;
 		if (texto) anexar({ papel: "pessoa", texto });
@@ -425,25 +457,53 @@ export function App() {
 		modal.current?.close();
 		entrada.current?.focus({ preventScroll: true });
 		const requisicao = ++revisao.current;
+		let carregamento: number | undefined;
 		setFalha(false);
 		setConsultando(true);
 		try {
 			const turno = await consultar(cesta, texto);
 			if (requisicao !== revisao.current) return;
-			const nova = texto
+			const mudou = turno.cesta_alterada;
+			const nova = mudou || turno.resultado
 				? receberCesta(turno.cesta, () => proximoId.current++)
 				: cesta;
-			const versaoAtual = texto ? versao + 1 : versao;
-			if (texto) {
+			const versaoAtual = mudou ? versao + 1 : versao;
+			if (mudou) {
 				setCesta(nova);
 				setVersao(versaoAtual);
 			}
 			if (turno.resultado) {
-				anexar({
+				let dados = turno.resultado;
+				let buscas = turno.atualizacoes ?? [];
+				if (buscas.some(buscaAtiva) || buscas.some(buscaComPrecos)) {
+					carregamento = anexar({
+						papel: "buscando",
+						texto: `Buscando preços para sua cesta em ${dados.cidade}…`,
+					});
+				}
+				if (buscas.some(buscaAtiva)) {
+					const concluidas = await acompanhar(buscas, requisicao);
+					if (!concluidas) return;
+					buscas = concluidas;
+				}
+				if (buscas.some(buscaComPrecos)) {
+					const recalculo = await consultar(nova, undefined, AbortSignal.timeout(20_000), false);
+					if (requisicao !== revisao.current) return;
+					if (!recalculo.resultado) throw new Error("A cesta não pôde ser recalculada.");
+					dados = recalculo.resultado;
+				}
+				const final: ConteudoMensagem = {
 					papel: "resultado",
-					resultado: receberResultado(turno.resultado, nova),
+					resultado: { ...receberResultado(dados, nova), atualizacoes: buscas },
 					versao: versaoAtual,
-				});
+				};
+				if (carregamento === undefined) {
+					anexar(final);
+				} else {
+					setConversa((atual) => atual.map((item) =>
+						item.id === carregamento ? { ...final, id: item.id } : item,
+					));
+				}
 			} else {
 				responder(turno.resposta);
 			}
@@ -454,8 +514,20 @@ export function App() {
 			});
 			if (requisicao === revisao.current) {
 				setFalha(true);
-				if (texto) setMensagem(texto);
-				responder("Não consegui comparar agora. Sua cesta foi preservada.");
+				if (carregamento !== undefined) {
+					setConversa((atual) => atual.map((item) => item.id === carregamento ? {
+						id: item.id,
+						papel: "assistente",
+						texto: "Não consegui concluir a consulta de preços. Sua cesta foi preservada; tente comparar novamente.",
+					} : item));
+				} else if (texto) {
+					setMensagem(texto);
+					responder(
+						"Não consegui interpretar a mensagem agora. O texto e a cesta foram preservados. Tente enviar novamente ou abra a cesta para adicionar os itens manualmente.",
+					);
+				} else {
+					responder("Não consegui comparar agora. Sua cesta foi preservada.");
+				}
 			}
 		} finally {
 			if (requisicao === revisao.current) setConsultando(false);
@@ -463,6 +535,9 @@ export function App() {
 	}
 
 	const vazia = cesta.itens.length === 0;
+	const ultimoResultado = [...conversa].reverse().find((item) =>
+		item.papel === "resultado" && item.versao === versao);
+	const perfis = ultimoResultado?.papel === "resultado" ? ultimoResultado.resultado.perfis : undefined;
 	const inicio = conversa.length === 0;
 	const orcamento = centavos(cesta.orcamento);
 	const deslocamento = centavos(cesta.deslocamento);
@@ -500,6 +575,13 @@ export function App() {
 						</label>
 					))}
 				</fieldset>
+				<div className={estilos.acoesTopo}>
+				{!!perfis?.length && (
+					<button type="button" className={estilos.textoBotao}
+						onClick={() => exploracao.current?.showModal()}>
+						Explorar filiais
+					</button>
+				)}
 				<button
 					type="button"
 					className={estilos.botaoCesta}
@@ -518,7 +600,22 @@ export function App() {
 						{cesta.itens.length}
 					</span>
 				</button>
+				</div>
 			</header>
+			<dialog ref={exploracao} className={estilos.painelPerfis} aria-labelledby="titulo-perfis">
+				<h2 id="titulo-perfis">Perfis das filiais em {cesta.cidade}</h2>
+				<p>Grupos K-Means por preços relativos e cobertura. Não são um ranking da cesta.</p>
+				<ul>
+					{perfis?.map((perfil) => (
+						<li key={perfil.filial_id}>
+							<strong>{perfil.filial}</strong>{perfil.endereco && ` — ${perfil.endereco}`}
+							<p>Grupo {perfil.cluster + 1} · Índice {perfil.indice_preco_medio.toLocaleString("pt-BR")}
+								{" "}· Cobertura {Math.round(perfil.cobertura_itens * 100)}%</p>
+						</li>
+					))}
+				</ul>
+				<form method="dialog"><button type="submit" className={estilos.primario}>Fechar</button></form>
+			</dialog>
 
 			<main className={estilos.principal}>
 				<div className={estilos.editor}>
@@ -593,7 +690,7 @@ export function App() {
 														? "Você"
 														: "A Segunda Parada"}
 												</p>
-												<p>{item.texto}</p>
+												<p role={item.papel === "buscando" ? "status" : undefined}>{item.texto}</p>
 											</div>
 										)}
 									</li>

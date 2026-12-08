@@ -46,7 +46,7 @@ abrir uma solicitação. A conversa não executa comandos do coletor diretamente
 | Pedido ambíguo, como “café da mesma marca”, sem marca anterior | Pedir a informação que falta. Não trocar a marca ou variante por conta própria. |
 | Produto conhecido com observações revisadas e recentes na cidade | Usar o dado já disponível; informar filial, data e fonte. |
 | Produto conhecido com cobertura parcial, sem observações ou com coleta fora da janela de atualização | Abrir um pedido de coleta para aquela cidade e restrição. Se houver preço antigo, exibir como histórico, não como preço atualizado. |
-| Produto fora da lista, mas embalado e pesquisável com o coletor atual | Registrar pedido de novo produto para o grupo definir referência, termos e critérios de revisão. Depois, enfileirar a busca. |
+| Produto fora da lista, mas pesquisável com o coletor atual | Enfileirar o termo específico e tentar alternativas sugeridas pelo Gemini só quando não houver oferta compatível. As restrições continuam valendo na busca e no cálculo. |
 | Pedido exige uma capacidade inexistente, como pesar hortifruti a granel, paginar além do que o coletor lê ou usar outra fonte | Registrar uma solicitação de implementação separada, com motivo e exemplo. Não prometer busca automática nem usar um substituto sem consultar a pessoa. |
 
 A quantidade que a pessoa quer comprar é diferente do tamanho da embalagem.
@@ -61,15 +61,18 @@ mas não abre outra coleta por si só.
   Registrar o motivo: sem dados, cobertura parcial, atualização ou novo item.
 - **Deduplicação:** se já houver pedido em andamento para a mesma cidade,
   produto e restrições normalizadas, retornar o mesmo identificador. Pedidos
-  com marca obrigatória ou GTIN diferente não são equivalentes.
+  com marca obrigatória ou GTIN diferente não são equivalentes. No piloto
+  web, a deduplicação usa município e termo efetivo normalizado, com janela
+  de seis horas após conclusão (dois minutos após falha).
 - **Execução:** o coletor existente recebe cidade e termo ou GTIN. Registrar
   horários, consulta efetiva e identificador do lote. A conversa pode seguir
   enquanto a coleta acontece, sem ficar aberta esperando o navegador.
 - **Retorno:** distinguir `pendente`, `em_coleta`, `aguardando_revisao`,
-  `disponivel`, `sem_resultados` e `falhou`. Cartões encontrados
+  `coletado`, `sem_resultados` e `falhou`. Cartões encontrados
   não liberam automaticamente um preço para a comparação: candidatos
   sem vínculo revisado ficam como `aguardando_revisao`. Resultados parciais
-  informam o que foi confirmado e o que faltou.
+  informam o que foi vinculado e o que faltou. Mesmo um lote coletado ainda
+  passa pelas restrições da cesta antes de aparecer como preço compatível.
 - **Atualização:** definir a janela de reconsulta após observar a cobertura
   nas duas cidades. Guardar separadamente o horário de coleta e a referência
   da venda mostrada pelo portal; uma busca nova pode trazer uma venda antiga.

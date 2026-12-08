@@ -39,9 +39,34 @@ class LoteNeonTest(unittest.TestCase):
             lote = lote_neon("Itabuna")
         self.assertTrue(conexao.read_only)
         self.assertEqual(cursor.execute.call_args.args[1],
-                         {"cidade": "Itabuna", "lote_id": "lote-teste"})
+                         {"cidade": "Itabuna", "lote_id": "lote-teste",
+                          "incluir_atualizacoes": False})
         self.assertEqual(lote["observacoes_sem_catalogo"], 1)
         self.assertEqual([oferta["filial_id"] for oferta in lote["ofertas"]], [1, 2])
         self.assertEqual(lote["ofertas"][0]["preco_centavos"], 600)
         self.assertEqual(lote["ofertas"][0]["unidade"], "L")
         self.assertEqual(lote["ofertas"][0]["observado_em"], data.isoformat())
+
+    def test_atualizacao_preserva_lote_base_e_proveniencia_da_oferta(self):
+        """Escolha o preço recente do mesmo SKU sem perder suas referências."""
+        data = datetime(2026, 12, 4, 18, tzinfo=timezone.utc)
+        base = {
+            "lote_id": "base", "fonte": "histórica", "data_lote": data, "base": True,
+            "cidade": "Itabuna", "filial_id": 1, "produto_embalagem_id": 2,
+            "quantidade": Decimal(1), "unidade": "l", "preco_centavos": 600,
+            "observado_em": data,
+        }
+        nova = {**base, "base": False, "lote_id": "novo", "fonte": "nova", "preco_centavos": 550}
+        with (
+            patch.dict(os.environ, {"DATABASE_URL": "postgresql://ficticio", "LOTE_PRECOS": "base"}),
+            patch("segunda_parada.precos.psycopg.connect") as conectar,
+        ):
+            conexao = conectar.return_value.__enter__.return_value
+            cursor = conexao.cursor.return_value.__enter__.return_value
+            cursor.fetchall.return_value = [nova, base]
+            lote = lote_neon("Itabuna", incluir_atualizacoes=True)
+        self.assertEqual(lote["lote_id"], "base")
+        self.assertEqual(lote["lotes_atualizados"], ["novo"])
+        unica, = lote["ofertas"]
+        self.assertEqual((unica["lote_id"], unica["fonte"], unica["preco_centavos"]),
+                         ("novo", "nova", 550))
