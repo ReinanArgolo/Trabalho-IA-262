@@ -66,6 +66,20 @@ comparação usam só o motor Python e funcionam sem chave Gemini. Depois de
 
 ### Demonstração da segunda parada
 
+Para preparar e abrir a apresentação no notebook, execute:
+
+```bash
+bash função.sh
+```
+
+Na primeira execução, use uma conexão à internet para instalar as dependências.
+O script compila o site e imprime os endereços locais. Com a chave do Gemini
+no `.env`, inicia a apresentação normal e uma sessão offline de reserva.
+Sem chave, ou com `--offline`, abre somente o roteiro offline da primeira
+cesta e seus ajustes de deslocamento. Os dois modos usam preços fictícios.
+O script não substitui o `.env` existente. Mantenha o terminal aberto e use
+Ctrl+C para parar os servidores. Use `--sem-abrir` para não abrir o navegador.
+
 Na tela inicial do aplicativo, clique em um dos três pedidos. Cada cartão
 envia o texto ao Google Gemini, que interpreta a lista e as condições. O
 motor calcula com preços fictícios, sem consultar o Neon ou o portal.
