@@ -66,12 +66,24 @@ comparação usam só o motor Python e funcionam sem chave Gemini. Depois de
 
 ### Demonstração da segunda parada
 
-Na tela inicial do aplicativo, clique em um dos três cartões de exemplo em
-Itabuna: **Duas lojas compensam**, **As duas opções empatam** ou **Uma loja
-compensa**. Os preços são fictícios. O cartão já monta a cesta e publica a
-comparação no chat, sem depender do Gemini, do Neon ou do portal. Os botões
-de deslocamento permitem repetir os outros cenários na mesma conversa. Para
-voltar à fonte de preços configurada no servidor, clique em **Sair do exemplo**.
+Na tela inicial do aplicativo, clique em um dos três pedidos. Os preços são
+fictícios. O cartão já monta a cesta e publica a comparação no chat, sem
+depender do Gemini, do Neon ou do portal.
+
+| Pedido para digitar | Resultado esperado |
+|---|---|
+| Quero 2 L de leite, 1 kg de feijão, 500 g de macarrão e 1 kg de filé de peito de frango congelado em Itabuna. | R$ 48,00 em uma loja ou R$ 45,00 só em produtos em duas. O deslocamento fica em aberto. |
+| Quero 2 kg de arroz e 500 g de café em Itabuna. Tenho até R$ 31 e meu deslocamento custa R$ 0. | R$ 30,80 em duas lojas cabe no orçamento. R$ 31,60 em uma loja passa do limite. |
+| Quero 1 kg de feijão e 500 g de café em uma loja só, em Itabuna. | Mercado Beira Rio, R$ 28,00. Só aparece um plano de uma loja. |
+
+Para digitar cada pedido do zero nesse mesmo aplicativo, clique em **Digitar
+com preços fictícios** na tela inicial. As frases da tabela carregam a cesta
+do roteiro sem Gemini; outras mensagens livres ainda usam interpretação
+pelo Gemini. A comparação continua na base fictícia. Depois do primeiro
+pedido, você pode usar os botões de deslocamento ou digitar os três valores
+na mesma conversa.
+Para voltar à fonte de preços configurada no servidor, clique em **Sair do
+exemplo**.
 
 Para ensaiar uma sessão separada a partir da lista escrita, compile o
 front-end, execute na raiz e abra
@@ -81,11 +93,11 @@ front-end, execute na raiz e abra
 .venv/bin/python -m exemplos.demo_apresentacao
 ```
 
-A sessão é separada do servidor principal. O Gemini interpreta as mensagens,
-mas os preços são **fictícios** e o exemplo não usa Neon nem o portal de preços.
-Se a rede ou o Gemini falharem, execute com `--offline`: a mesma tela aceita
-as mensagens abaixo com um intérprete de roteiro, identificado na faixa
-superior. Nos dois modos, o motor calcula os valores na hora.
+A sessão é separada do servidor principal. Os preços são fictícios, sem Neon
+nem portal de preços. Use os cartões ou o modo **Digitar com preços fictícios**
+para repetir os pedidos da tabela sem Gemini. Para ensaiar mensagens livres,
+use a sessão conectada ao Gemini; para ensaiar o primeiro roteiro também sem
+esse acesso, há a opção `--offline`. O motor calcula os valores na hora.
 
 1. **Quero 2 L de leite, 1 kg de feijão, 500 g de macarrão e 1 kg de filé de peito de frango congelado em Itabuna.**
 2. **Considere R$ 0 de deslocamento.**

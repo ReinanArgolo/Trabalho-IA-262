@@ -192,6 +192,10 @@
 	text-align: center;
 }
 
+.sugestoes + .legendaExemplos {
+	margin: 0.55rem 0 0;
+}
+
 .sugestao {
 	display: grid;
 	align-content: start;

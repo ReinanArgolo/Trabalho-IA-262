@@ -20,17 +20,46 @@ import estilos from "./App.module.css";
 
 const cidades: Cidade[] = ["Itabuna", "Ilhéus"];
 
-const exemplosDeslocamento = [
-	{ titulo: "Duas lojas compensam", taxa: "0,00" },
-	{ titulo: "As duas opções empatam", taxa: "3,00" },
-	{ titulo: "Uma loja compensa", taxa: "7,00" },
-] as const;
+const taxasDemonstracao = ["0,00", "3,00", "7,00"] as const;
 
 const itensDemonstracao = [
 	{ nome: "leite", quantidade: "2", unidade: "L", variante: "integral UHT" },
 	{ nome: "feijão", quantidade: "1", unidade: "kg", variante: "carioca" },
 	{ nome: "macarrão", quantidade: "500", unidade: "g", variante: "espaguete" },
 	{ nome: "peito de frango", quantidade: "1", unidade: "kg", variante: "filé congelado" },
+] as const;
+
+const exemplosDeCompra = [
+	{
+		descricao: `Quero ${exemplo} em Itabuna.`,
+		rotulo: "Compare uma e duas lojas",
+		itens: itensDemonstracao,
+		limite: 2,
+		deslocamento: "",
+		orcamento: "",
+	},
+	{
+		descricao: "Quero 2 kg de arroz e 500 g de café em Itabuna. Tenho até R$ 31 e meu deslocamento custa R$ 0.",
+		rotulo: "Veja se cabe no orçamento",
+		itens: [
+			{ nome: "arroz", quantidade: "2", unidade: "kg" },
+			{ nome: "café", quantidade: "500", unidade: "g" },
+		],
+		limite: 2,
+		deslocamento: "0,00",
+		orcamento: "31,00",
+	},
+	{
+		descricao: "Quero 1 kg de feijão e 500 g de café em uma loja só, em Itabuna.",
+		rotulo: "Encontre uma única loja",
+		itens: [
+			{ nome: "feijão", quantidade: "1", unidade: "kg" },
+			{ nome: "café", quantidade: "500", unidade: "g" },
+		],
+		limite: 1,
+		deslocamento: "",
+		orcamento: "",
+	},
 ] as const;
 
 const inicial: Cesta = {
@@ -305,6 +334,14 @@ type ConteudoMensagem =
 	  };
 type Mensagem = ConteudoMensagem & { id: number };
 
+function normalizarPedido(texto: string) {
+	return texto
+		.trim()
+		.toLocaleLowerCase("pt-BR")
+		.replace(/\s+/g, " ")
+		.replace(/[.!?]+$/, "");
+}
+
 function buscaAtiva(busca: Atualizacao) {
 	return busca.status === "pendente" || busca.status === "em_coleta";
 }
@@ -371,23 +408,29 @@ export function App() {
 		setConsultando(false);
 	}
 
-	function abrirExemplo(taxa: string) {
+	function abrirExemplo(
+		caso: (typeof exemplosDeCompra)[number],
+		descricao: string = caso.descricao,
+	) {
 		const inicialDemo: Cesta = {
 			...inicial,
 			cidade: "Itabuna",
 			demonstracao: true,
-			itens: itensDemonstracao.map((item) => ({
+			limite: caso.limite,
+			deslocamento: caso.deslocamento,
+			orcamento: caso.orcamento,
+			itens: caso.itens.map((item) => ({
 				...item, id: proximoId.current++, marca: "", regraMarca: "livre",
 			})),
 		};
-		testarDeslocamento(taxa, inicialDemo);
+		void comparar(undefined, { cesta: inicialDemo, descricao });
 	}
 
-	function testarDeslocamento(taxa: string, base = cesta) {
-		const descricao = cesta.demonstracao
-			? `Considere R$ ${taxa} de deslocamento.`
-			: `Em Itabuna: ${exemplo}. Considere R$ ${taxa} de deslocamento.`;
-		void comparar(undefined, { cesta: { ...base, limite: 2, deslocamento: taxa }, descricao });
+	function testarDeslocamento(taxa: string) {
+		void comparar(undefined, {
+			cesta: { ...cesta, deslocamento: taxa },
+			descricao: `Considere R$ ${taxa} de deslocamento.`,
+		});
 	}
 
 	function sairDoExemplo() {
@@ -409,6 +452,16 @@ export function App() {
 		const texto = mensagem.trim();
 		if (!texto || consultando) return;
 		setMensagem("");
+		if (cesta.demonstracao) {
+			const pedido = normalizarPedido(texto);
+			const caso = exemplosDeCompra.find(
+				({ descricao }) => normalizarPedido(descricao) === pedido,
+			);
+			if (caso) {
+				abrirExemplo(caso, texto);
+				return;
+			}
+		}
 		void comparar(texto);
 	}
 
@@ -660,20 +713,35 @@ export function App() {
 										Exemplos em Itabuna com preços fictícios
 									</p>
 									<ul className={estilos.sugestoes} aria-label="Exemplos de comparação">
-										{exemplosDeslocamento.map(({ titulo, taxa }) => (
-											<li key={taxa}>
+										{exemplosDeCompra.map((caso) => (
+											<li key={caso.rotulo}>
 												<button
 													type="button"
 													className={estilos.sugestao}
 													disabled={consultando}
-													onClick={() => abrirExemplo(taxa)}
+													onClick={() => abrirExemplo(caso)}
 												>
-													<strong>{titulo}</strong>
-													<span>R$ {taxa} de deslocamento</span>
+													<strong>{caso.rotulo}</strong>
+													<span>{caso.descricao}</span>
 												</button>
 											</li>
 										))}
 									</ul>
+									{!cesta.demonstracao && (
+										<p className={estilos.legendaExemplos}>
+											<button
+												type="button"
+												className={estilos.textoBotao}
+												disabled={consultando}
+												onClick={() => {
+													alterar({ demonstracao: true });
+													entrada.current?.focus({ preventScroll: true });
+												}}
+											>
+												Digitar com preços fictícios
+											</button>
+										</p>
+									)}
 									{falha && (
 										<p className={estilos.aviso} role="alert">
 											Não consegui abrir o exemplo. Tente novamente.
@@ -745,19 +813,21 @@ export function App() {
 											Sair do exemplo
 										</button>
 									</div>
-									<fieldset className={estilos.atalhosCompra} disabled={consultando || vazia}>
-										<legend>Testar deslocamento</legend>
-										{exemplosDeslocamento.map(({ taxa }) => (
-											<button
-												key={taxa}
-												type="button"
-												aria-pressed={deslocamento === centavos(taxa)}
-												onClick={() => testarDeslocamento(taxa)}
-											>
-												R$ {taxa}
-											</button>
-										))}
-									</fieldset>
+									{cesta.limite === 2 && !vazia && (
+										<fieldset className={estilos.atalhosCompra} disabled={consultando}>
+											<legend>Testar deslocamento</legend>
+											{taxasDemonstracao.map((taxa) => (
+												<button
+													key={taxa}
+													type="button"
+													aria-pressed={deslocamento === centavos(taxa)}
+													onClick={() => testarDeslocamento(taxa)}
+												>
+													R$ {taxa}
+												</button>
+											))}
+										</fieldset>
+									)}
 								</div>
 							)}
 							<label htmlFor="lista" className={estilos.somenteLeitor}>

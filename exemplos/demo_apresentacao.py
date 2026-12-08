@@ -42,7 +42,6 @@ def _interpretar_roteiro(entrada: str, _cesta: Cesta) -> Alteracao:
 
 def _criar_demo(offline: bool) -> FastAPI:
     modo = "Roteiro local, sem Gemini" if offline else "Interpretação pelo Gemini"
-    pagina = _INDEX.read_text(encoding="utf-8")
     aviso = (
         '<aside aria-label="Modo de demonstração" style="padding:8px 16px;'
         'background:#142547;color:white;text-align:center;font:600 14px system-ui">'
@@ -53,6 +52,7 @@ def _criar_demo(offline: bool) -> FastAPI:
     @demo.get("/", response_class=HTMLResponse)
     def abrir_demo() -> str:
         """Devolve a interface do projeto com o modo de demonstração visível."""
+        pagina = _INDEX.read_text(encoding="utf-8")
         return pagina.replace('<div id="root">', f'{aviso}<div id="root">', 1)
 
     app = criar_api(
