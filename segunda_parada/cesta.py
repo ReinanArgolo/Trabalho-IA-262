@@ -3,13 +3,13 @@
 import argparse
 import heapq
 import json
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from itertools import combinations, count
 from pathlib import Path
 from unicodedata import normalize
 
 _UNIDADES = {"kg": ("g", 1000), "g": ("g", 1), "L": ("mL", 1000),
-             "mL": ("mL", 1), "un": ("un", 1)}
+             "mL": ("mL", 1), "un": ("un", 1), "pct": ("pct", 1)}
 
 
 def chave_texto(texto: str) -> str:
@@ -39,7 +39,7 @@ def _medida(registro):
     unidade, fator = _UNIDADES[registro["unidade"]]
     valor = Decimal(str(registro["quantidade"])) * fator
     if not valor.is_finite() or valor <= 0 or valor != valor.to_integral_value():
-        raise ValueError("Informe uma quantidade positiva e inteira em g, mL ou unidades.")
+        raise ValueError("Informe uma quantidade positiva e inteira em g, mL, unidades ou pacotes.")
     return int(valor), unidade
 
 
@@ -52,15 +52,26 @@ def _opcoes(item, ofertas):
         if any(not _compativel(item, oferta, campo)
                for campo in ("produto", "variante", "marca", "gtin")):
             continue
-        tamanho, base = _medida(oferta)
-        if unidade != base:
-            continue
         preco = oferta["preco_centavos"]
+        if oferta.get("formato_venda") == "kg":
+            if unidade != "g":
+                continue
+            if type(preco) is not int or preco <= 0:
+                raise ValueError("Preço por kg deve ser um inteiro positivo em centavos.")
+            subtotal = int((Decimal(preco) * pedido / 1000).quantize(Decimal(1), ROUND_HALF_UP))
+            opcoes.append({**oferta, "embalagens": None, "solicitado": pedido, "comprado": pedido,
+                           "unidade_base": "g", "unidade_solicitada": unidade,
+                           "subtotal_centavos": subtotal})
+            continue
+        tamanho, base = _medida(oferta)
+        if unidade not in (base, "pct"):
+            continue
         if type(preco) is not int or preco <= 0:
             raise ValueError("Preço de embalagem deve ser um inteiro positivo em centavos.")
-        pacotes = (pedido + tamanho - 1) // tamanho
+        pacotes = pedido if unidade == "pct" else (pedido + tamanho - 1) // tamanho
         opcoes.append({**oferta, "embalagens": pacotes, "solicitado": pedido,
                        "comprado": tamanho * pacotes, "unidade_base": base,
+                       "unidade_solicitada": unidade,
                        "subtotal_centavos": pacotes * preco})
     return opcoes
 
@@ -70,11 +81,16 @@ def comparar_cesta(itens, lote, cidade, taxa_centavos=None, limite_filiais=2):
 
     Recebe itens com produto, quantidade, unidade e restrições opcionais de
     variante, marca ou GTIN. O lote contém metadados e ofertas de suas filiais.
-    Cada item é atendido por embalagens de uma única oferta. A taxa adicional,
+    Cada item é atendido por uma única oferta, em embalagens inteiras ou pelo
+    peso pedido para ofertas explicitamente cotadas por kg. A unidade pct
+    pede essa quantidade de embalagens; não representa peso nem unidades
+    avulsas dentro do pacote. A taxa adicional,
     em centavos, pode ficar desconhecida. O limite de filiais é um ou dois.
 
     Retorna planos completos indexados pelo número de filiais, lacunas e dados
-    de origem. Um plano dividido sem taxa conhecida tem apenas subtotal.
+    de origem. Quando não há plano completo, inclui uma oferta por item coberto,
+    sem recomendar um total da cesta. Um plano dividido sem taxa conhecida tem
+    apenas subtotal.
     Levanta ValueError para limites, quantidades ou preços inválidos e KeyError
     para campos obrigatórios ausentes ou unidades desconhecidas.
     """
@@ -145,10 +161,25 @@ def comparar_cesta(itens, lote, cidade, taxa_centavos=None, limite_filiais=2):
         diferenca = planos[1]["subtotal_centavos"] - planos[2]["subtotal_centavos"]
         if diferenca >= 0:
             empate = diferenca
+    parciais = [
+        {"indice": indice, "compra": min(opcoes, key=lambda opcao: opcao["subtotal_centavos"])}
+        for indice, opcoes in enumerate(escolhas) if opcoes
+    ] if not planos else []
+    outras_marcas = []
+    for item, opcoes in zip(itens, escolhas):
+        if opcoes or not item.get("marca") or item.get("gtin"):
+            continue
+        livres = _opcoes({**item, "marca": None}, ofertas)
+        marcas = sorted({oferta["marca"] for oferta in livres if oferta.get("marca")})
+        if marcas:
+            outras_marcas.append({"produto": item["produto"], "marca_pedida": item["marca"],
+                                  "marcas_disponiveis": marcas})
     return {"origem": {k: lote[k] for k in ("lote_id", "tipo", "fonte", "data")},
             "cidade": cidade, "itens": itens, "taxa_centavos": taxa_centavos,
             "limite_filiais": limite_filiais, "planos": planos, "faltantes_por_filial": faltantes,
             "cobertura": cobertura,
+            "ofertas_parciais": parciais,
+            "outras_marcas": outras_marcas,
             "sem_oferta": [item for item, opcoes in zip(itens, escolhas) if not opcoes],
             "taxa_de_empate_centavos": empate}
 

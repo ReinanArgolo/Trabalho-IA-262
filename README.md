@@ -33,8 +33,9 @@ Para reproduzir a conversa, envie:
 
 As duas primeiras mensagens guardam os itens e a cidade sem consultar preços.
 No lote simulado não há preço de pão em Ilhéus: o chatbot mostra a lacuna, não
-recomenda uma cesta parcial. Depois da remoção, compara o café. Cada turno usa
-uma chamada ao Gemini, sem disparar coleta, e registra estado, interpretação,
+recomenda uma cesta parcial. Depois da remoção, compara o café. Cada turno
+normalmente usa uma chamada ao Gemini e repete uma vez se o servidor devolver
+HTTP 502, 503 ou 504. Não dispara coleta e registra estado, interpretação,
 lote, resultado e resposta em `output/chatbot/`.
 
 Para executar apenas o motor, sem chaves:
@@ -68,34 +69,123 @@ comparação usam só o motor Python e funcionam sem chave Gemini. Depois de
 Configure `FONTE_PRECOS=neon` e `DATABASE_URL` no arquivo local do servidor.
 Opcionalmente, fixe `LOTE_PRECOS` para reproduzir uma comparação. Sem essa
 opção, a consulta usa o lote real mais recente da cidade por data de coleta.
-O backend usa uma conexão de leitura e não dispara coleta durante o chat.
+A consulta usa uma conexão de leitura. Por padrão, o chat não dispara coleta.
 
-Só observações vinculadas ao catálogo entram no motor. A importação bruta não
-faz esse vínculo automaticamente: o grupo precisa revisar as observações e
-associá-las a `produto_embalagem_id`. Sem vínculo, os preços ficam fora do
-cálculo e a cobertura parcial aparece no resultado. Não há fallback silencioso
+### Atualizar preços ausentes pela interface
+
+Em modo Neon, habilite `ATUALIZAR_PRECOS=1` ao iniciar a API para autorizar o
+coletor e a importação de lotes do chat. É necessário ter o Chromium do
+Playwright instalado e acesso de escrita para importar o lote:
+
+```bash
+python -m playwright install chromium --only-shell
+FONTE_PRECOS=neon ATUALIZAR_PRECOS=1 python -m uvicorn segunda_parada.api:app --port 8000
+```
+
+A cidade pode vir na própria mensagem (por exemplo, “quero 500 g de café
+em Itabuna”) ou em uma resposta posterior (“Em Ilhéus”). Não é necessário
+usar o seletor. Sem contexto, “aqui” não escolhe uma cidade; se a pessoa
+pedir as duas de uma vez, o chat pede um destino para a cesta atual.
+
+Ao enviar uma cesta com cidade, quantidade e unidade, a API dispara buscas
+para itens sem oferta compatível. O Gemini separa produto, variante e
+quantidade e pode propor termos alternativos. O coletor começa pelo termo
+completo. Só tenta a próxima alternativa se não houver oferta calculável;
+marca, variante e GTIN continuam valendo. O chat mostra uma única resposta
+depois das buscas. Se não houver plano completo, mostra os preços confirmados
+por item e o que faltou, sem inventar um total. O lote-base é
+complementado por atualizações das últimas seis horas, preservando o lote,
+a fonte e a data por oferta. Sem a opção, ou em modo simulado, não há coleta.
+
+O resultado mostra filial, endereço, pedido, quantidade a levar, preço
+unitário e subtotal de cada item sem exigir o custo do deslocamento. A
+exploração de perfis (K-Means) fica fora da resposta de compra.
+
+Uma medida na descrição não basta para assumir venda por embalagem: a
+oferta precisa de um código comercial ou indicação explícita de embalagem.
+Venda por kg exige referência explícita junto ao preço. Quando KG aparece só
+na descrição, a unidade fica a confirmar e o valor não entra no total.
+A regra não deduz marcas nem grava vínculos. A prévia do editor não
+dispara buscas. A fila do piloto é por processo; lotes e relatórios ficam no
+Neon e em `output/playwright/`. Ao reiniciar o servidor, buscas concluídas
+recentemente podem ser recuperadas do Neon; buscas interrompidas são
+retomadas numa nova comparação. Para reprodução estrita de um lote sem
+atualizações, deixe a opção desligada.
+
+O motor prefere ofertas catalogadas. Quando faltam, a comparação pode usar
+as regras de identificação acima, preservando descrição, lote e registro do
+portal. A importação bruta não muda o catálogo. Não há fallback silencioso
 para preços simulados no modo Neon.
 
-## O que ainda falta
+### Cenário real verificado
 
-1. **Revisar e vincular os preços ao catálogo.** Na última verificação
-   (04/12/2026), os lotes consultados tinham 37 observações sem vínculo em
-   Ilhéus e 30 em Itabuna, sem ofertas elegíveis. Revise primeiro os produtos
-   e filiais do piloto, associe as embalagens por GTIN exato quando houver
-   confirmação e deixe casos ambíguos fora do cálculo.
-2. **Validar o piloto com preços reais.** Fixe um lote revisado por cidade,
-   monte uma cesta conferida à mão e compare o mesmo cenário no terminal e na
-   interface web. Confira preço por embalagem, filial, fonte, data e itens
-   faltantes. Até haver cobertura para uma cesta completa, não há recomendação
-   real de mercado.
-3. **Publicar o app para a demonstração.** Defina a hospedagem do FastAPI,
-   publique o build do front-end com a API e configure as credenciais de
-   demonstração no servidor, usando uma conexão Neon só de leitura.
-4. **Implementar as etapas de aprendizagem.** Treine e avalie ID3 com pares
-   rotulados quando não houver GTIN e separe produtos inteiros para o teste.
-   Use K-Means para demonstrar perfis com dados simulados; conclusões sobre
-   lojas reais dependem de observações de várias semanas. Nenhum dos dois
-   substitui preços ausentes.
+Em Itabuna, dois pacotes de biscoito de maisena e dois litros de leite sem
+lactose somaram **R$ 22,76** em uma filial ou **R$ 19,96** em duas antes do
+deslocamento. A segunda parada deixa de economizar a partir de **R$ 2,80**.
+
+Na cesta revisada de Itabuna, `pct` indica número de embalagens, não peso.
+Se um item ficar sem preço, o chat informa o que falta sem recomendar um
+mercado para uma cesta incompleta. A marca exigida não muda automaticamente.
+
+A [revisão dos lotes de Itabuna](db/piloto_catalogo_itabuna_20261207.sql)
+distingue molho de tomate de extrato. Foi encontrado **extrato Elefante**, mas
+nenhum **molho Elefante** nos lotes revisados. Para a cesta de um pacote de
+pão, dois de macarrão, 1 kg de açúcar, 3 kg de salsicha, dois pacotes de
+feijão e uma embalagem de tomate, o piloto validou:
+
+- **R$ 120,25** com molho de outra marca.
+- **R$ 122,54** com extrato Elefante, caso fosse esse o produto pretendido.
+
+Os dois valores são de um plano em duas filiais, com deslocamento de R$ 0.
+As observações são históricas e não garantem disponibilidade. As atualizações
+recentes entram no resultado apenas com o modo de atualização habilitado.
+
+Para a lista de Itabuna com filé de peito de frango congelado, presunto e
+carne de porco, as buscas alternativas consideram termos como `filé peito
+frango`, `presunto fatiado` e `bisteca suína`, mas validam a descrição antes
+de usar qualquer cotação. Um quilo de carne de porco pode exigir duas
+embalagens de um corte suíno quando cada pacote tiver menos de 1 kg; a
+comparação mostra o corte e o peso que será comprado. A
+[revisão do filé Seara](db/piloto_catalogo_carnes_itabuna_20261207.sql)
+confirma a variante pelo GTIN, não pelo nome abreviado do cartão.
+Se o portal exigir verificação humana, a coleta para sem confundir a
+interrupção com falta de produto.
+
+Para café sem subtipo, uma unidade significa uma embalagem comercial, sem
+presumir peso. Para Melitta, o motor aceita uma observação ainda não
+catalogada se a descrição confirmar café e marca e a embalagem tiver medida
+e código comercial. A cotação continua restrita à cidade escolhida.
+
+Em 07/12/2026, a [revisão por GTIN](db/piloto_catalogo_20261127.sql) vinculou 11
+observações em Ilhéus e 12 em Itabuna no lote `20261127T173739Z-849cfac1`.
+As 44 observações restantes não entram no cálculo. A revisão não altera
+preços e pode ser reaplicada sem duplicar produtos ou substituir vínculos.
+
+Com esse lote fixado em `LOTE_PRECOS`, compare **1 kg de arroz e 500 g de café**,
+sem restringir marcas ou variantes, com deslocamento adicional de R$ 0:
+
+| Cidade | Uma filial | Duas filiais |
+| --- | --- | --- |
+| Ilhéus | R$ 35,48 | R$ 35,37 (economia de R$ 0,11 antes do deslocamento) |
+| Itabuna | Sem cobertura completa | R$ 32,38 |
+
+Os valores são observações históricas de 27/11/2026, não ofertas atuais.
+Acrescente 6 unidades de pão para verificar que o app identifica a lacuna
+e deixa de recomendar uma cesta completa nas duas cidades.
+
+## Aprendizagem e próximos passos
+
+- [ID3](segunda_parada/id3.py): induz a árvore, separa exemplos por produto e
+  calcula métricas. Os testes usam rótulos didáticos; falta avaliar com pares
+  reais rotulados por pessoas, mantendo produtos inteiros fora do treino.
+- [K-Means](segunda_parada/kmeans.py): agrupa filiais por índice de preço e
+  cobertura dentro de uma cidade, usando a mesma embalagem como referência.
+  Com três ou mais filiais e perfis distintos, a interface exibe essa análise
+  separadamente. Os grupos não determinam a recomendação da cesta; ainda não
+  há avaliação por categoria e semana nem série histórica para tirar conclusões.
+- **Operação:** ampliar a revisão para outros produtos, manter uma coleta
+  atualizada e definir hospedagem e credenciais de demonstração. O app local
+  tem edição manual para comparar cestas mesmo quando o Gemini está indisponível.
 
 ## Credenciais da equipe
 

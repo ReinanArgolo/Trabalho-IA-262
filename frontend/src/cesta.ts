@@ -1,5 +1,5 @@
 export type Cidade = "Itabuna" | "Ilhéus";
-export type Unidade = "kg" | "g" | "L" | "mL" | "un";
+export type Unidade = "kg" | "g" | "L" | "mL" | "un" | "pct";
 export type RegraMarca = "livre" | "preferida" | "obrigatoria";
 
 export interface Item {
@@ -9,6 +9,7 @@ export interface Item {
 	unidade: Unidade | "";
 	variante?: string;
 	gtin?: string;
+	termosBusca?: string[];
 	regraMarca: RegraMarca;
 	marca: string;
 }
@@ -26,11 +27,15 @@ export interface LinhaCompra {
 	produto: string;
 	marca: string;
 	solicitado: string;
-	embalagens: number;
+	comprado: string;
+	embalagens: number | null;
 	embalagem: string;
+	formatoVenda: "kg" | "embalagem";
 	preco: number;
 	subtotal: number;
 	filial: string;
+	filialId: string;
+	endereco?: string;
 	fonte: string | null;
 	data: string | null;
 	lote: string | null;
@@ -50,7 +55,8 @@ export interface Resultado {
 	lote: string | null;
 	data: string | null;
 	tipo: "real" | "simulado";
-	semCatalogo: number;
+	atualizacoes?: Atualizacao[];
+	perfis?: PerfilFilial[];
 	ajuste?: {
 		status: string;
 		plano: {
@@ -67,9 +73,44 @@ export interface Resultado {
 		} | null;
 	};
 	planos: Plano[];
-	faltantes: { itemId: number; nome: string; motivo: string }[];
+	confirmados?: LinhaCompra[];
+	observacoesPorItem?: {
+		termo: string;
+		ofertas: {
+			descricao: string;
+			filial: string;
+			endereco: string;
+			preco_centavos: number;
+			formato_venda: string;
+			fonte: string;
+			observado_em: string;
+			lote_id: string;
+			registro_csv: number;
+		}[];
+	}[];
+	faltantes: { nome: string; pedido: string; termo: string }[];
 	porFilial: { filial: string; faltantes: string[] }[];
 	orcamento: number | null;
+}
+
+export interface Atualizacao {
+	id: string | null;
+	termo: string;
+	status: string;
+	lote?: string;
+	catalogadas?: number;
+	observacoes?: number;
+	houve_observacoes?: boolean;
+	motivo?: string;
+}
+
+export interface PerfilFilial {
+	filial_id: string;
+	filial: string;
+	endereco: string;
+	cluster: number;
+	indice_preco_medio: number;
+	cobertura_itens: number;
 }
 
 export function resumirPlanos(planos: Plano[]) {
@@ -103,6 +144,7 @@ const unidades: Record<Unidade, [string, number]> = {
 	L: ["volume", 1000],
 	mL: ["volume", 1],
 	un: ["unidade", 1],
+	pct: ["pacote", 1],
 };
 
 export function medida(quantidade: string, unidade: Unidade) {

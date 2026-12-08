@@ -13,6 +13,63 @@ from segunda_parada.sessao import Alteracao, Cesta, criar_grafo
 class SessaoTest(unittest.IsolatedAsyncioTestCase):
     """Confere as transições que preservam a cesta e não disparam coleta."""
 
+    def test_cidade_explicita_na_lista_prevalece_sobre_o_modelo(self):
+        """Extrai o destino da compra sem depender da cidade sugerida pelo provedor."""
+        cesta = Cesta(cidade="Ilhéus")
+        interpretar = Mock(return_value=Alteracao(
+            acao="atualizar", cidade="Ilhéus",
+            itens=[{"produto": "café", "quantidade": "500", "unidade": "g"}],
+        ))
+        precos = Mock(side_effect=lote_simulado)
+        grafo = criar_grafo(interpretar, precos)
+        turno = grafo.invoke({"cesta": cesta, "entrada": "Quero comprar 500 g de café em itabuna"})
+        self.assertEqual(turno["resultado"]["cidade"], "Itabuna")
+        self.assertEqual(turno["ajustes"], [{"cidade": "Itabuna", "motivo": "chat_explicito"}])
+        interpretar.assert_called_once()
+        precos.assert_called_once_with("Itabuna")
+
+    def test_cidade_de_compra_nao_e_a_residencia_e_respostas_curtas_funcionam(self):
+        """Preserva a cesta ao trocar o destino e aceita resposta breve sem Gemini."""
+        cesta = Cesta(cidade="Itabuna", itens=[
+            {"produto": "café", "quantidade": "500", "unidade": "g"},
+        ])
+        interpretar = Mock(side_effect=[
+            Alteracao(acao="comparar", cidade="Itabuna"), RuntimeError("Gemini indisponível"),
+        ])
+        grafo = criar_grafo(interpretar, lote_simulado)
+        turno = grafo.invoke({
+            "cesta": cesta, "entrada": "Moro em Itabuna, mas quero comprar na cidade de ilheus.",
+        })
+        self.assertEqual(turno["resultado"]["cidade"], "Ilhéus")
+        turno = grafo.invoke({"cesta": turno["cesta"], "entrada": "Pra Itabuna!"})
+        self.assertEqual(turno["resultado"]["cidade"], "Itabuna")
+        self.assertEqual(turno["cesta"].itens, cesta.itens)
+
+    def test_duas_cidades_ou_aqui_sem_contexto_nao_disparam_busca(self):
+        """Não escolhe um município por conta própria nem mistura dados de duas cidades."""
+        cesta = Cesta(itens=[{"produto": "café", "quantidade": "500", "unidade": "g"}])
+        precos = Mock()
+        interpretar = Mock(return_value=Alteracao(acao="comparar", cidade="Itabuna"))
+        grafo = criar_grafo(interpretar, precos)
+        for texto in ("Compare Itabuna e Ilhéus", "Pode procurar aqui mesmo?"):
+            with self.subTest(texto=texto):
+                turno = grafo.invoke({"cesta": cesta, "entrada": texto})
+                self.assertIsNone(turno["cesta"].cidade)
+                self.assertIn("Ilhéus ou Itabuna", turno["resposta"])
+        precos.assert_not_called()
+
+    def test_nao_exibe_preco_inventado_na_conversa(self):
+        """Impeça um valor monetário do modelo de parecer resultado calculado."""
+        interpretar = Mock(return_value=Alteracao(acao="conversar", mensagem="Custa R$ 1,00."))
+        precos = Mock()
+        grafo = criar_grafo(interpretar, precos)
+        cesta = Cesta(cidade="Ilhéus")
+        turno = grafo.invoke({"cesta": cesta, "entrada": "Invente um preço."})
+        self.assertEqual(turno["cesta"], cesta)
+        self.assertNotIn("R$ 1,00", turno["resposta"])
+        self.assertEqual(turno["ajustes"], [{"motivo": "valor_monetario_sem_calculo"}])
+        precos.assert_not_called()
+
     def test_preserva_itens_e_recalcula_sem_eleger_cesta_incompleta(self):
         """Complete cidade e quantidades em turnos separados e mantenha as lacunas."""
         interpretacoes = [
@@ -70,6 +127,8 @@ class SessaoTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resultado["origem"]["tipo"], "simulado")
         self.assertEqual(resultado["planos"]["1"]["total_centavos"], 4800)
         self.assertEqual(resultado["planos"]["2"]["total_centavos"], 5200)
+        self.assertEqual(resposta.json()["resposta"].count("  • "), 8)
+        self.assertFalse(resposta.json()["cesta_alterada"])
         interpretar.assert_not_called()
 
     def test_preserva_variante_explicita_quando_modelo_abrevia(self):

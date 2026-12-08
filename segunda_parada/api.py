@@ -4,19 +4,21 @@ import asyncio
 import json
 import logging
 import os
+from functools import partial
 from pathlib import Path
 from typing import Annotated
 from uuid import uuid4
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
+from segunda_parada.atualizacao import Atualizacoes
 from segunda_parada.coletor import agora
 from segunda_parada.llm import MODELO_PADRAO, Gemini
-from segunda_parada.precos import fonte_configurada
+from segunda_parada.precos import fonte_configurada, lote_neon
 from segunda_parada.sessao import Cesta, criar_grafo
 
 _LOG = logging.getLogger("uvicorn.error")
@@ -31,14 +33,18 @@ class Turno(BaseModel):
     mensagem: Annotated[str, Field(min_length=1, max_length=2000)]
 
 
-def criar_api(consultar=None, interpretar=None) -> FastAPI:
+def criar_api(consultar=None, interpretar=None, atualizacoes=None) -> FastAPI:
     """Cria as rotas de chat e comparação com as dependências do servidor.
 
-    Os argumentos opcionais permitem testar as rotas sem serviços externos.
-    Sem argumentos, carrega a configuração local sem sobrescrever o ambiente.
+    Os argumentos opcionais injetam fonte, intérprete e fila de atualização.
+    Sem argumentos, carrega a configuração local sem sobrescrever o ambiente
+    e habilita coleta somente em modo Neon com ATUALIZAR_PRECOS=1.
     """
     load_dotenv(Path.cwd() / ".env", interpolate=False)
     fonte = consultar if consultar is not None else fonte_configurada()
+    if fonte is lote_neon and os.environ.get("ATUALIZAR_PRECOS") == "1":
+        fonte = partial(lote_neon, incluir_atualizacoes=True)
+        atualizacoes = atualizacoes or Atualizacoes(consultar=fonte)
     modelo = os.environ.get("GEMINI_MODEL", "").strip() or MODELO_PADRAO
 
     def interpretar_turno(entrada, cesta):
@@ -55,7 +61,7 @@ def criar_api(consultar=None, interpretar=None) -> FastAPI:
         _LOG.warning("cesta_validacao_rejeitada tipo=%s", type(erro).__name__)
         return JSONResponse(status_code=422, content={"detail": "Alteração de cesta inválida."})
 
-    def executar(cesta, mensagem):
+    def executar(cesta, mensagem, atualizar=True):
         identificador = uuid4().hex
         evento = {"id": identificador, "horario": agora(), "entrada": mensagem,
                   "antes": cesta.model_dump(), "modelo": modelo if mensagem else None,
@@ -70,9 +76,15 @@ def criar_api(consultar=None, interpretar=None) -> FastAPI:
             raise HTTPException(503, "Não foi possível consultar o serviço agora.") from None
 
         resposta = {"id": identificador, "cesta": turno["cesta"].model_dump(),
+                    "cesta_alterada": turno["cesta"] != cesta,
                     "pendencia": turno["pendencia"], "resposta": turno["resposta"],
                     "resultado": turno.get("resultado")}
         interpretacao = turno.get("alteracao")
+        resultado = resposta["resultado"]
+        if resultado is not None and atualizacoes is not None and atualizar:
+            resposta["atualizacoes"] = atualizacoes.solicitar(
+                turno["cesta"].cidade, resultado["sem_oferta"],
+            )
         evento.update(resposta, alteracao=interpretacao.model_dump() if interpretacao else None,
                       ajustes=turno.get("ajustes", []))
         _LOG.info("cesta_turno %s", json.dumps(evento, ensure_ascii=False))
@@ -84,9 +96,16 @@ def criar_api(consultar=None, interpretar=None) -> FastAPI:
         return await asyncio.to_thread(executar, turno.cesta, turno.mensagem)
 
     @api.post("/api/comparar")
-    async def comparar(cesta: Cesta) -> dict:
+    async def comparar(cesta: Cesta, atualizar: bool = True) -> dict:
         """Compara uma cesta preenchida sem chamar o Gemini."""
-        return await asyncio.to_thread(executar, cesta, None)
+        return await asyncio.to_thread(executar, cesta, None, atualizar)
+
+    @api.get("/api/atualizacoes")
+    async def andamento(ids: Annotated[str, Query(max_length=700)]) -> list[dict]:
+        """Lê os estados que serão usados pelo navegador para acompanhar as buscas."""
+        if atualizacoes is None:
+            return []
+        return [busca for i in ids.split(",") if (busca := atualizacoes.status(i))]
 
     if (_FRONTEND / "index.html").is_file():
         api.mount("/", StaticFiles(directory=_FRONTEND, html=True), name="frontend")

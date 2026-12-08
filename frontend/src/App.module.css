@@ -614,6 +614,45 @@
 	margin: 0.3rem 0 0;
 	line-height: 1.45;
 }
+.enderecoLoja {
+	color: var(--secundario);
+	font-size: 0.9rem;
+	margin: 0.35rem 0 0.7rem;
+}
+.linhasCompra .itemCompraDetalhado {
+	display: block;
+}
+.medidasCompra {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+	gap: 0.65rem 0.8rem;
+	margin: 0.7rem 0 0.2rem;
+}
+.medidasCompra dt {
+	color: var(--secundario);
+	font-size: 0.8rem;
+}
+.medidasCompra dd {
+	margin: 0.15rem 0 0;
+	font-variant-numeric: tabular-nums;
+	font-weight: 650;
+}
+.acoesTopo {
+	display: flex;
+	gap: 0.55rem;
+	justify-content: flex-end;
+	align-items: center;
+}
+.painelPerfis {
+	max-width: min(38rem, calc(100% - 2rem));
+	max-height: 75dvh;
+	padding: 1.5rem;
+	border: none;
+	border-radius: 1rem;
+}
+.painelPerfis li {
+	margin-block: 0.8rem;
+}
 .proveniencia {
 	margin-top: 0.25rem;
 }
@@ -954,7 +993,7 @@
 		grid-column: 1 / -1;
 		margin: 0;
 	}
-	.botaoCesta {
+	.acoesTopo {
 		grid-column: 2;
 		grid-row: 1;
 	}

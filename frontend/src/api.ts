@@ -1,8 +1,10 @@
 import {
+	type Atualizacao,
 	type Cesta,
 	centavos,
 	type Cidade,
 	type Item,
+	type PerfilFilial,
 	type Plano,
 	type RegraMarca,
 	type Resultado,
@@ -17,6 +19,7 @@ type ItemServidor = {
 	regra_marca: RegraMarca | null;
 	variante: string | null;
 	gtin: string | null;
+	termos_busca?: string[];
 };
 
 type CestaServidor = {
@@ -29,13 +32,19 @@ type CestaServidor = {
 
 type CompraServidor = {
 	produto: string;
-	marca: string;
-	quantidade: string | number;
-	unidade: Unidade;
-	embalagens: number;
+	variante?: string;
+	marca: string | null;
+	descricao?: string;
+	quantidade: string | number | null;
+	unidade: Unidade | null;
+	embalagens: number | null;
+	comprado?: number;
+	unidade_base?: Unidade;
+	formato_venda?: "kg" | "embalagem";
 	preco_centavos: number;
 	subtotal_centavos: number;
 	filial: string;
+	filial_id?: string | number;
 	endereco?: string;
 	fonte?: string;
 	observado_em?: string;
@@ -51,16 +60,26 @@ type PlanoServidor = {
 };
 
 type ResultadoServidor = {
+	ofertas_parciais?: { indice: number; compra: CompraServidor }[];
+	precos_encontrados?: Resultado["observacoesPorItem"];
+	perfis_filiais?: PerfilFilial[];
 	cidade: Cidade;
 	origem: {
 		lote_id: string | null;
 		tipo: "real" | "simulado";
 		fonte: string | null;
 		data: string | null;
-		observacoes_sem_catalogo: number;
 	};
 	planos: Partial<Record<"1" | "2", PlanoServidor>>;
-	sem_oferta: { produto: string }[];
+	sem_oferta: {
+		produto: string;
+		variante?: string;
+		marca?: string;
+		gtin?: string;
+		termo_busca?: string;
+		quantidade: string;
+		unidade: Unidade;
+	}[];
 	cobertura: { filial: string; endereco: string; faltantes: { produto: string }[] }[];
 	ajuste?: {
 		status: string;
@@ -77,9 +96,11 @@ type ResultadoServidor = {
 
 type Turno = {
 	cesta: CestaServidor;
+	cesta_alterada: boolean;
 	resposta: string;
 	pendencia: string | null;
 	resultado: ResultadoServidor | null;
+	atualizacoes?: Atualizacao[];
 };
 
 function serializar(cesta: Cesta) {
@@ -93,6 +114,7 @@ function serializar(cesta: Cesta) {
 			regra_marca: item.regraMarca,
 			variante: item.variante || null,
 			gtin: item.gtin || null,
+			termos_busca: item.termosBusca ?? [],
 		})),
 		orcamento_centavos: centavos(cesta.orcamento),
 		taxa_centavos: centavos(cesta.deslocamento),
@@ -115,6 +137,7 @@ export function receberCesta(cesta: CestaServidor, novoId: () => number): Cesta 
 			regraMarca: item.regra_marca ?? (item.marca ? "obrigatoria" : "livre"),
 			variante: item.variante ?? undefined,
 			gtin: item.gtin ?? undefined,
+			termosBusca: item.termos_busca,
 		})),
 		limite: cesta.limite_filiais,
 		deslocamento: decimal(cesta.taxa_centavos),
@@ -125,26 +148,39 @@ export function receberCesta(cesta: CestaServidor, novoId: () => number): Cesta 
 const filial = (nome: string, endereco?: string) =>
 	endereco ? `${nome} — ${endereco}` : nome;
 
+function medidaComprada(quantidade?: number, unidade?: Unidade) {
+	if (quantidade === undefined || !unidade) return "";
+	if (quantidade >= 1000 && (unidade === "g" || unidade === "mL")) {
+		return `${(quantidade / 1000).toLocaleString("pt-BR")} ${unidade === "g" ? "kg" : "L"}`;
+	}
+	return `${quantidade.toLocaleString("pt-BR")} ${unidade}`;
+}
+
 export function receberResultado(dados: ResultadoServidor, cesta: Cesta): Resultado {
-	const linhasCompra = (compras: CompraServidor[]) =>
-		compras.map((compra, indice) => {
+	const linhaCompra = (compra: CompraServidor, indice: number) => {
 			const item = cesta.itens[indice];
 			return {
 				itemId: item.id,
-				produto: compra.produto,
-				marca: compra.marca,
-				solicitado: `${item.quantidade} ${item.unidade}`,
-				embalagem: `${compra.quantidade} ${compra.unidade}`,
+				produto: compra.descricao ?? [compra.produto, compra.variante].filter(Boolean).join(" — "),
+				marca: compra.marca ?? "",
+				solicitado: `${item.quantidade} ${item.unidade === "pct"
+					? (Number(item.quantidade) === 1 ? "pacote" : "pacotes") : item.unidade}`,
+				comprado: medidaComprada(compra.comprado, compra.unidade_base),
+				embalagem: compra.quantidade === null ? "" : `${compra.quantidade} ${compra.unidade}`,
 				embalagens: compra.embalagens,
+				formatoVenda: compra.formato_venda ?? "embalagem",
 				preco: compra.preco_centavos,
 				subtotal: compra.subtotal_centavos,
-				filial: filial(compra.filial, compra.endereco),
+				filial: compra.filial,
+				filialId: String(compra.filial_id ?? filial(compra.filial, compra.endereco)),
+				endereco: compra.endereco,
 				fonte: compra.fonte ?? dados.origem.fonte,
 				data: compra.observado_em ?? dados.origem.data,
 				registro: compra.registro_csv,
 				lote: compra.lote_id ?? dados.origem.lote_id,
 			};
-		});
+	};
+	const linhasCompra = (compras: CompraServidor[]) => compras.map(linhaCompra);
 	const planos: Plano[] = [];
 	for (const lojas of [1, 2] as const) {
 		const plano = dados.planos[lojas];
@@ -163,13 +199,17 @@ export function receberResultado(dados: ResultadoServidor, cesta: Cesta): Result
 		lote: dados.origem.lote_id,
 		data: dados.origem.data,
 		tipo: dados.origem.tipo,
-		semCatalogo: dados.origem.observacoes_sem_catalogo,
+		perfis: dados.perfis_filiais,
 		planos,
-		faltantes: dados.sem_oferta.map(({ produto }, indice) => ({
-			itemId: indice,
-			nome: produto,
-			motivo: "Sem preço compatível no lote consultado.",
-		})),
+		confirmados: dados.ofertas_parciais?.map(({ compra, indice }) => linhaCompra(compra, indice)),
+		observacoesPorItem: dados.precos_encontrados,
+		faltantes: dados.sem_oferta.map(({ produto, variante, marca, gtin, termo_busca, quantidade, unidade }) => {
+			const nome = [produto, variante, marca].filter(Boolean).join(" ");
+			const valor = Number(quantidade);
+			const medida = valor.toLocaleString("pt-BR");
+			const rotulo = unidade === "pct" ? (valor === 1 ? "pacote" : "pacotes") : unidade;
+			return { nome, pedido: `${medida} ${rotulo} de ${nome}`, termo: termo_busca || gtin || nome };
+		}),
 		porFilial: dados.cobertura.map((linha) => ({
 			filial: filial(linha.filial, linha.endereco),
 			faltantes: linha.faltantes.map(({ produto }) => produto),
@@ -196,14 +236,25 @@ export async function consultar(
 	cesta: Cesta,
 	mensagem?: string,
 	signal?: AbortSignal,
+	atualizar = true,
 ): Promise<Turno> {
 	const dados = serializar(cesta);
-	const resposta = await fetch(mensagem ? "/api/chat" : "/api/comparar", {
+	const rota = mensagem ? "/api/chat" : `/api/comparar?atualizar=${atualizar}`;
+	const resposta = await fetch(rota, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify(mensagem ? { cesta: dados, mensagem } : dados),
 		signal,
 	});
 	if (!resposta.ok) throw new Error(`Falha na consulta (HTTP ${resposta.status}).`);
+	return resposta.json();
+}
+
+export async function consultarAtualizacoes(ids: string[]): Promise<Atualizacao[]> {
+	const parametros = new URLSearchParams({ ids: ids.join(",") });
+	const resposta = await fetch(`/api/atualizacoes?${parametros}`, {
+		signal: AbortSignal.timeout(12_000),
+	});
+	if (!resposta.ok) throw new Error(`Falha ao acompanhar a coleta (HTTP ${resposta.status}).`);
 	return resposta.json();
 }

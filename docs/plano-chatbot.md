@@ -8,10 +8,9 @@ em geral: o resultado depende da cesta, das marcas exigidas e da cobertura
 do lote. Itabuna e Ilhéus são comparadas separadamente. Se o usuário pedir
 as duas, calcular a mesma cesta para cada cidade, sem misturar lojas.
 
-O [protótipo do LLM](../segunda_parada/chatbot.py) já interpreta mensagens em
-português, mas hoje converte pedidos de preço em solicitações de coleta.
-Essa não é a resposta principal. O [plano de coleta](plano-coleta.md) continua
-útil para abastecer a base, não para definir o fluxo da conversa.
+O chatbot calcula a cesta com as observações disponíveis. No modo Neon com
+atualizações habilitadas, a API usa o [fluxo de coleta](plano-coleta.md) como
+apoio quando a comparação detecta itens sem oferta compatível.
 
 ## Conversa e responsabilidades
 
@@ -20,7 +19,8 @@ Essa não é a resposta principal. O [plano de coleta](plano-coleta.md) continua
    necessário, faz uma pergunta em vez de inventar um valor.
 2. **Agente mantém o estado.** Guarda a lista e as restrições. “Só posso ir a
    um mercado” muda o limite; “agora são R$ 7 de deslocamento” muda o custo
-   extra; nenhuma das duas mensagens refaz a coleta nem reinicia a cesta.
+   extra; nenhuma reinicia a cesta nem repete uma busca que já está na fila
+   ou dentro da janela de reconsulta.
 3. **Python calcula.** Consulta preços compatíveis, testa planos e calcula
    centavos e quantidades de embalagens inteiras. O LLM não improvisa preço,
    filial, total, economia ou substituição.
@@ -40,10 +40,10 @@ preço**; ele passa a ser necessário para avaliar se a cesta cabe no limite.
 Sem custo da segunda parada, mostrar a economia bruta e o valor de empate,
 sem afirmar que a divisão compensa para aquele usuário.
 
-Se um item não estiver na base, informar a lacuna. Pode-se mostrar uma
-estimativa parcial claramente identificada, mas não declarar vencedor para
-a cesta completa. Oferecer nova busca quando fizer sentido, sem transformar
-uma falta de dados em outra intenção automaticamente.
+Se um item não estiver na base, informar a lacuna e enfileirar uma busca
+quando as atualizações estiverem habilitadas. O front-end acompanha os
+estados e recalcula com os resultados elegíveis. Não declarar vencedor para
+a cesta completa enquanto faltar uma oferta compatível.
 
 ### Integração: um turno no LangGraph
 
@@ -58,6 +58,11 @@ estruturada a cada turno; a interface retém esse estado entre mensagens.
 Edições manuais pulam a interpretação e usam os mesmos nós de validação e
 cálculo. A fonte dos preços é escolhida no backend: cenário simulado ou lote
 real catalogado no Neon.
+
+O front-end também permite explorar grupos de filiais por índice de preço
+de embalagens comparáveis e cobertura usando K-Means. Isso não muda o custo
+da cesta. ID3 permanece para sugestão de correspondência na revisão, sem
+aprovação automática de itens sem GTIN.
 
 ## Dados da primeira entrega
 
@@ -84,7 +89,7 @@ real catalogado no Neon.
 | **1. Motor de cesta** | Python com entrada estruturada e base simulada; busca de custo uniforme para uma ou duas filiais. Cada transição aloca um item inteiro a uma filial e soma o preço das embalagens necessárias; incluir a taxa uma vez ao entrar na segunda filial. | Conferir por enumeração de lojas, pares e atribuições de itens; não misturar municípios nem comparar total parcial com completo. |
 | **2. Trocas para caber no orçamento** | Fixar as marcas obrigatórias. Quando houver marca preferida que possa ser trocada, a busca em largura testa primeiro zero trocas, depois uma, depois duas, reotimizando o plano em cada alternativa. | A primeira camada que cabe no orçamento usa o menor número de trocas. Se não houver solução, informar a lacuna. Item sem preferência prévia não conta como troca. |
 | **3. Conversa conectada ao motor** | Trocar a intenção principal de “solicitar busca” por “montar ou atualizar cesta”. O Gemini descreve a alteração; o grafo mantém o estado e executa o cálculo. | Alterar só o limite de lojas ou a taxa recalcula sem perder as demais condições. A resposta deve conferir com o resultado registrado da ferramenta. |
-| **4. Base auditada e consultas reais** | Ler do Neon só observações elegíveis por cidade e lote. A coleta fica separada da resposta e só entra no cálculo após revisão. | Cada linha de compra é rastreável. O sistema apresenta cobertura parcial quando não consegue fechar a lista e identifica a origem real ou simulada. |
+| **4. Base auditada e consultas reais** | Ler observações do Neon por cidade e lote. Mostrar no chat apenas o plano completo ou o motivo de não conseguir calculá-lo. | Cada preço é rastreável. O chat aguarda a coleta e distingue ausência de preço compatível de falha de consulta. |
 | **5. Aprendizagem** | ID3 para correspondência de descrições sem GTIN, com pares rotulados e produtos de teste separados. K-Means por categoria e semana para demonstração e, se houver histórico suficiente, análise dos perfis reais. | Não usar ID3 ou K-Means para preencher preços ausentes. Separar demonstração com dados simulados de conclusões sobre lojas reais. |
 
 No primeiro motor, cada item usa **uma filial e uma opção de embalagem por

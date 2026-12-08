@@ -180,12 +180,12 @@ def _registrar_lote(cursor, resumo, relatorio):
     cursor.execute(
         """
         INSERT INTO segunda_parada.lote_coleta
-            (id, sha256_csv, sha256_relatorio, fonte, tipo_dado, relatorio_original)
-        VALUES (%s, %s, %s, %s, %s, %s)
+            (id, sha256_csv, sha256_relatorio, fonte, tipo_dado, relatorio_original, configuracao)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (id) DO NOTHING
         RETURNING id
         """,
-        (lote_id, *assinatura, Jsonb(relatorio)),
+        (lote_id, *assinatura, Jsonb(relatorio), Jsonb(resumo.get("configuracao", {}))),
     )
     if cursor.fetchone() is not None:
         return True
@@ -340,6 +340,7 @@ def importar_lote(
     validar: bool = False,
     pedir_senha: bool = False,
     arquivo_env: Path | None = None,
+    configuracao: dict | None = None,
 ) -> dict:
     """Valida os arquivos de um lote e grava a carga em uma transação.
 
@@ -351,6 +352,7 @@ def importar_lote(
         pedir_senha: Se verdadeiro, solicita a senha na sessão do terminal.
         arquivo_env: Arquivo explícito com DATABASE_URL. Sem ele, usa o
             ambiente ou busca .env no diretório atual.
+        configuracao: Metadados auditáveis do fluxo que originou a coleta.
 
     Returns:
         Resumo com status, contagens, hashes e diagnóstico de falhas tratadas.
@@ -362,6 +364,7 @@ def importar_lote(
         "iniciado_em": agora(),
         "modo": "validar" if validar else "importar",
         "etapa": "validar_arquivos",
+        "configuracao": configuracao or {},
     }
     try:
         if tipo_dado not in {"real", "simulado"}:
