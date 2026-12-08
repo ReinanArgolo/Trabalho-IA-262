@@ -18,8 +18,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from segunda_parada.atualizacao import Atualizacoes
 from segunda_parada.coletor import agora
 from segunda_parada.llm import MODELO_PADRAO, Gemini
-from segunda_parada.precos import fonte_configurada, lote_neon
-from segunda_parada.sessao import Cesta, criar_grafo
+from segunda_parada.precos import fonte_configurada, lote_neon, lote_simulado
+from segunda_parada.sessao import Alteracao, Cesta, criar_grafo, interpretar_deslocamento_explicito
 
 _LOG = logging.getLogger("uvicorn.error")
 _FRONTEND = Path(__file__).resolve().parents[1] / "frontend" / "dist"
@@ -38,7 +38,8 @@ def criar_api(consultar=None, interpretar=None, atualizacoes=None) -> FastAPI:
 
     Os argumentos opcionais injetam fonte, intérprete e fila de atualização.
     Sem argumentos, carrega a configuração local sem sobrescrever o ambiente
-    e habilita coleta somente em modo Neon com ATUALIZAR_PRECOS=1.
+    e habilita coleta somente em modo Neon com ATUALIZAR_PRECOS=1. Os turnos
+    que pedem simulação usam um grafo separado, sem disparar coleta.
     """
     load_dotenv(Path.cwd() / ".env", interpolate=False)
     fonte = consultar if consultar is not None else fonte_configurada()
@@ -53,7 +54,13 @@ def criar_api(consultar=None, interpretar=None, atualizacoes=None) -> FastAPI:
         llm = Gemini(os.environ.get("GEMINI_API_KEY", ""), modelo)
         return llm.interpretar_cesta(entrada, cesta)
 
+    def interpretar_demo(entrada, cesta):
+        if (taxa := interpretar_deslocamento_explicito(entrada)) is not None:
+            return Alteracao(acao="atualizar", taxa_centavos=taxa)
+        return interpretar_turno(entrada, cesta)
+
     grafo = criar_grafo(interpretar_turno, fonte)
+    grafo_demo = criar_grafo(interpretar_demo, lote_simulado)
     api = FastAPI(title="A Segunda Parada")
 
     @api.exception_handler(ValueError)
@@ -61,13 +68,19 @@ def criar_api(consultar=None, interpretar=None, atualizacoes=None) -> FastAPI:
         _LOG.warning("cesta_validacao_rejeitada tipo=%s", type(erro).__name__)
         return JSONResponse(status_code=422, content={"detail": "Alteração de cesta inválida."})
 
-    def executar(cesta, mensagem, atualizar=True):
+    def executar(cesta, mensagem, atualizar=True, simulado=False):
         identificador = uuid4().hex
+        fonte_turno = lote_simulado if simulado else fonte
+        ajuste_local = simulado and mensagem and (
+            interpretar_deslocamento_explicito(mensagem) is not None
+        )
         evento = {"id": identificador, "horario": agora(), "entrada": mensagem,
-                  "antes": cesta.model_dump(), "modelo": modelo if mensagem else None,
-                  "fonte": getattr(fonte, "__name__", type(fonte).__name__)}
+                  "antes": cesta.model_dump(), "deslocamento_por_roteiro": bool(ajuste_local),
+                  "modelo": modelo if mensagem and interpretar is None and not ajuste_local else None,
+                  "fonte": getattr(fonte_turno, "__name__", type(fonte_turno).__name__)}
         try:
-            turno = grafo.invoke({"cesta": cesta, "entrada": mensagem})
+            fluxo = grafo_demo if simulado else grafo
+            turno = fluxo.invoke({"cesta": cesta, "entrada": mensagem})
         except (RuntimeError, ValueError, OSError) as erro:
             evento.update(erro=type(erro).__name__)
             _LOG.warning("cesta_turno %s", json.dumps(evento, ensure_ascii=False))
@@ -81,7 +94,7 @@ def criar_api(consultar=None, interpretar=None, atualizacoes=None) -> FastAPI:
                     "resultado": turno.get("resultado")}
         interpretacao = turno.get("alteracao")
         resultado = resposta["resultado"]
-        if resultado is not None and atualizacoes is not None and atualizar:
+        if resultado is not None and atualizacoes is not None and atualizar and not simulado:
             resposta["atualizacoes"] = atualizacoes.solicitar(
                 turno["cesta"].cidade, resultado["sem_oferta"],
             )
@@ -91,14 +104,14 @@ def criar_api(consultar=None, interpretar=None, atualizacoes=None) -> FastAPI:
         return resposta
 
     @api.post("/api/chat")
-    async def chat(turno: Turno) -> dict:
-        """Interpreta uma mensagem e devolve o novo estado e a resposta do grafo."""
-        return await asyncio.to_thread(executar, turno.cesta, turno.mensagem)
+    async def chat(turno: Turno, simulado: bool = False) -> dict:
+        """Interpreta a mensagem e compara com a fonte configurada ou com a simulação."""
+        return await asyncio.to_thread(executar, turno.cesta, turno.mensagem, simulado=simulado)
 
     @api.post("/api/comparar")
-    async def comparar(cesta: Cesta, atualizar: bool = True) -> dict:
-        """Compara uma cesta preenchida sem chamar o Gemini."""
-        return await asyncio.to_thread(executar, cesta, None, atualizar)
+    async def comparar(cesta: Cesta, atualizar: bool = True, simulado: bool = False) -> dict:
+        """Compara a cesta sem Gemini; simulado também desativa a coleta."""
+        return await asyncio.to_thread(executar, cesta, None, atualizar, simulado)
 
     @api.get("/api/atualizacoes")
     async def andamento(ids: Annotated[str, Query(max_length=700)]) -> list[dict]:
