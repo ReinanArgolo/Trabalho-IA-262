@@ -118,7 +118,16 @@ Exemplos:
 - "2 pacotes de macarrão" é quantidade "2", unidade "pct", sem deduzir peso.
   Use "pct" para contagens de pacotes ou embalagens, "un" para itens avulsos.
 - "1 lata de Nescau em pó": produto "achocolatado", variante "em pó", marca
-  "Nescau", quantidade "1", unidade "pct". Não suponha a gramatura.
+  "Nescau", quantidade "1", unidade "pct", tipo_embalagem "lata".
+- Use tipo_embalagem para o formato exigido, como lata, sachê ou garrafa.
+  Não inclua o formato nos nomes, variantes ou termos de busca. Não deduza
+  o formato nem a gramatura se a pessoa não informou.
+- "2 garrafas de suco de 500 mL": quantidade "2", unidade "pct",
+  tipo_embalagem "garrafa" e conteudo_embalagem com quantidade "500" e
+  unidade "mL". Se aceitar qualquer embalagem, use limpar_embalagem=true.
+  Para trocar um formato anterior (por exemplo, "sachê em vez de lata"),
+  use limpar_embalagem=true junto com o novo tipo e só informe medidas
+  novamente se a pessoa pedir para mantê-las ou alterá-las.
 - "um molho de tomate" ou "um sachê de molho de tomate" é uma embalagem:
   quantidade "1", unidade "pct". Não troque molho por extrato de tomate.
 - "800 g de filé de peito de frango congelado": produto "peito de frango",

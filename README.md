@@ -118,6 +118,11 @@ estado pelo custo acumulado, e não pelo número de itens já atendidos.
 Se o portal pedir verificação humana, o coletor pausa novas buscas por
 `PORTAL_COOLDOWN_SEGUNDOS` (60 por padrão). Para itens ainda sem oferta, o
 chat consulta os últimos `PRECO_HISTORICO_DIAS` dias no Neon (30 por padrão).
+Dois timeouts consecutivos também pausam a coleta. Timeout não equivale a
+uma busca sem resultados, e o relatório registra a etapa em que houve falha.
+O histórico também é consultado quando os itens têm preço isoladamente, mas
+nenhuma filial cobre a cesta inteira. A prévia usa esse mesmo histórico sem
+disparar coleta externa.
 Cotações recuperadas incluem a data e são identificadas como históricas.
 Com uma cesta incompleta, o subtotal parcial prioriza a filial que cobre
 mais itens e desempata pelo custo. O chat separa os itens sem preço e permite
@@ -148,10 +153,12 @@ usar o seletor. Sem contexto, “aqui” não escolhe uma cidade; se a pessoa
 pedir as duas de uma vez, o chat pede um destino para a cesta atual.
 
 Ao enviar uma cesta com cidade, quantidade e unidade, a API dispara buscas
-para itens sem oferta compatível. O Gemini separa produto, variante e
-quantidade e pode propor termos alternativos. O coletor começa pelo termo
-completo. Só tenta a próxima alternativa se não houver oferta calculável;
-marca, variante e GTIN continuam valendo. O chat mostra uma única resposta
+para itens sem oferta compatível. O Gemini separa produto, variante, quantidade
+pedida, tipo de embalagem e conteúdo por embalagem. O editor permite
+ajustar essas condições separadamente. O coletor começa por um termo curto
+e só tenta alternativas quando não há oferta calculável. O termo da coleta
+fica como proveniência: identidade, marca, variante, embalagem e medida
+são verificadas na oferta, não inferidas da busca. O chat mostra uma única resposta
 depois das buscas. Se não houver plano completo, mostra os preços confirmados
 por item e o que faltou, sem inventar um total. O lote-base é
 complementado por atualizações das últimas seis horas, preservando o lote,

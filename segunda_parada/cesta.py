@@ -8,6 +8,15 @@ from itertools import combinations, count
 from pathlib import Path
 from unicodedata import normalize
 
+from segunda_parada.identidade import (
+    chave_identidade,
+    embalagem_observada,
+    produto_canonico,
+    tipo_embalagem,
+    tipos_compativeis,
+    variante_compativel,
+)
+
 _UNIDADES = {"kg": ("g", 1000), "g": ("g", 1), "L": ("mL", 1000),
              "mL": ("mL", 1), "un": ("un", 1), "pct": ("pct", 1)}
 
@@ -32,29 +41,70 @@ def _compativel(item, oferta, campo):
         return False
     if campo == "gtin":
         return desejado == observado
-    return chave_texto(desejado) == chave_texto(observado)
+    if campo == "variante":
+        return variante_compativel(desejado, observado)
+    return chave_identidade(desejado) == chave_identidade(observado)
 
 
 def _medida(registro):
     unidade, fator = _UNIDADES[registro["unidade"]]
-    valor = Decimal(str(registro["quantidade"])) * fator
+    valor = Decimal(str(registro["quantidade"]).replace(",", ".")) * fator
     if not valor.is_finite() or valor <= 0 or valor != valor.to_integral_value():
         raise ValueError("Informe uma quantidade positiva e inteira em g, mL, unidades ou pacotes.")
     return int(valor), unidade
 
 
+def _cotar_sku_uma_vez(opcoes):
+    # A promoção de linhas brutas não deve reintroduzir um preço antigo do
+    # mesmo SKU já presente no catálogo; sem GTIN não presumimos identidade.
+    identificadas = {}
+    selecionadas = []
+    for opcao in opcoes:
+        gtin = opcao.get("gtin")
+        if not gtin:
+            selecionadas.append(opcao)
+            continue
+        chave = (_identidade(opcao), gtin, opcao.get("formato_venda", "embalagem"))
+        atual = identificadas.get(chave)
+        preferencia = (opcao.get("source_type") != "historical", opcao.get("observado_em") or "")
+        if atual is None:
+            identificadas[chave] = (preferencia, len(selecionadas))
+            selecionadas.append(opcao)
+        elif preferencia > atual[0]:
+            selecionadas[atual[1]] = opcao
+            identificadas[chave] = (preferencia, atual[1])
+    return selecionadas
+
+
 def _opcoes(item, ofertas, *, priorizar_principal=True):
     pedido, unidade = _medida(item)
+    categoria, implicita = produto_canonico(item["produto"])
+    variante = item.get("variante") or implicita
+    desejado = {**item, "produto": categoria, "variante": variante}
+    embalagem = item.get("tipo_embalagem")
+    conteudo = item.get("conteudo_embalagem")
+    medida_exigida = _medida(conteudo) if conteudo else None
     opcoes = []
     for oferta in ofertas:
         if item.get("aceita_troca") and not oferta.get("marca"):
             continue
-        if any(not _compativel(item, oferta, campo)
+        produto_oferta, variante_implicita = produto_canonico(oferta["produto"])
+        variante_oferta = oferta.get("variante") or variante_implicita
+        identidade = {**oferta, "produto": produto_oferta, "variante": variante_oferta}
+        if any(not _compativel(desejado, identidade, campo)
                for campo in ("produto", "variante", "marca", "gtin")):
+            continue
+        if not tipos_compativeis(categoria, f"{variante or ''} {embalagem or ''}", variante_oferta or ""):
+            continue
+        tipo_declarado = oferta.get("tipo_embalagem")
+        tipo = tipo_embalagem(tipo_declarado) if tipo_declarado else embalagem_observada(
+            oferta.get("descricao") or "", embalagem,
+        )
+        if embalagem and tipo != tipo_embalagem(embalagem):
             continue
         preco = oferta["preco_centavos"]
         if oferta.get("formato_venda") == "kg":
-            if unidade != "g":
+            if unidade != "g" or embalagem or medida_exigida:
                 continue
             if type(preco) is not int or preco <= 0:
                 raise ValueError("Preço por kg deve ser um inteiro positivo em centavos.")
@@ -64,24 +114,34 @@ def _opcoes(item, ofertas, *, priorizar_principal=True):
                            "subtotal_centavos": subtotal})
             continue
         tamanho, base = _medida(oferta)
-        if unidade not in (base, "pct"):
+        if medida_exigida and medida_exigida != (tamanho, base):
+            continue
+        contar_embalagens = unidade == "pct" or (
+            unidade == "un" and bool(embalagem or oferta.get("vendido_por_unidade"))
+        )
+        if not contar_embalagens and unidade != base:
             continue
         if type(preco) is not int or preco <= 0:
             raise ValueError("Preço de embalagem deve ser um inteiro positivo em centavos.")
-        pacotes = pedido if unidade == "pct" else (pedido + tamanho - 1) // tamanho
-        opcoes.append({**oferta, "embalagens": pacotes, "solicitado": pedido,
+        pacotes = pedido if contar_embalagens else (pedido + tamanho - 1) // tamanho
+        opcoes.append({**oferta, "tipo_embalagem": tipo, "embalagens": pacotes, "solicitado": pedido,
                        "comprado": tamanho * pacotes, "unidade_base": base,
                        "unidade_solicitada": unidade,
                        "subtotal_centavos": pacotes * preco})
-    principais = [opcao for opcao in opcoes if opcao.get("source_type") != "historical"]
-    return principais if priorizar_principal and principais else opcoes
+    opcoes = _cotar_sku_uma_vez(opcoes)
+    if not priorizar_principal:
+        return opcoes
+    atuais = {_identidade(opcao) for opcao in opcoes if opcao.get("source_type") != "historical"}
+    return [opcao for opcao in opcoes if opcao.get("source_type") != "historical"
+            or _identidade(opcao) not in atuais]
 
 
 def comparar_cesta(itens, lote, cidade, taxa_centavos=None, limite_filiais=2):
     """Calcula o menor custo para cada número permitido de filiais.
 
     Recebe itens com produto, quantidade, unidade e restrições opcionais de
-    variante, marca ou GTIN. O lote contém metadados e ofertas de suas filiais.
+    variante, marca, tipo/conteúdo de embalagem ou GTIN. O lote contém metadados
+    e ofertas de suas filiais. Cotações históricas cobrem lacunas por filial.
     Cada item é atendido por uma única oferta, em embalagens inteiras ou pelo
     peso pedido para ofertas explicitamente cotadas por kg. A unidade pct
     pede essa quantidade de embalagens; não representa peso nem unidades
@@ -122,15 +182,18 @@ def comparar_cesta(itens, lote, cidade, taxa_centavos=None, limite_filiais=2):
 
     # Para o mesmo índice e conjunto de filiais, as escolhas futuras são idênticas.
     inicial = (0, frozenset())
-    custos = {inicial: 0}
+    # Dá preferência a preços atuais; entre planos com o mesmo número de
+    # cotações históricas, usa o menor custo.
+    custos = {inicial: (0, 0)}
     anteriores = {}
     ordem = count()
-    fila = [(0, next(ordem), inicial)]
+    fila = [(custos[inicial], next(ordem), inicial)]
     planos = {}
     while fila and len(planos) < limite_filiais:
-        custo, _, estado = heapq.heappop(fila)
-        if custo != custos[estado]:
+        prioridade, _, estado = heapq.heappop(fila)
+        if prioridade != custos[estado]:
             continue
+        historicas, custo = prioridade
         indice, usadas = estado
         if indice == len(itens):
             if len(usadas) not in planos:
@@ -151,11 +214,12 @@ def comparar_cesta(itens, lote, cidade, taxa_centavos=None, limite_filiais=2):
                 continue
             adicional = (taxa_centavos or 0) if len(usadas) == 1 and len(novas) == 2 else 0
             proximo = (indice + 1, novas)
-            novo_custo = custo + opcao["subtotal_centavos"] + adicional
-            if novo_custo < custos.get(proximo, float("inf")):
-                custos[proximo] = novo_custo
+            nova_prioridade = (historicas + (opcao.get("source_type") == "historical"),
+                               custo + opcao["subtotal_centavos"] + adicional)
+            if proximo not in custos or nova_prioridade < custos[proximo]:
+                custos[proximo] = nova_prioridade
                 anteriores[proximo] = estado, opcao
-                heapq.heappush(fila, (novo_custo, next(ordem), proximo))
+                heapq.heappush(fila, (nova_prioridade, next(ordem), proximo))
 
     empate = None
     if 1 in planos and 2 in planos:
@@ -182,6 +246,8 @@ def comparar_cesta(itens, lote, cidade, taxa_centavos=None, limite_filiais=2):
             "ofertas_parciais": parciais,
             "outras_marcas": outras_marcas,
             "sem_oferta": [item for item, opcoes in zip(itens, escolhas) if not opcoes],
+            "situacao_cobertura": ("completa" if planos else
+                                  "itens_sem_preco" if not all(escolhas) else "limite_filiais"),
             "taxa_de_empate_centavos": empate}
 
 

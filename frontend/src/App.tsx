@@ -12,6 +12,7 @@ import {
 	type RegraMarca,
 	type Resultado,
 	type Unidade,
+	type UnidadeConteudo,
 } from "./cesta";
 import { consultar, consultarAtualizacoes, receberCesta, receberResultado } from "./api";
 import { PreviaCesta } from "./PreviaCesta";
@@ -68,6 +69,14 @@ function verificar(cesta: Cesta): Pendencia | null {
 				mensagem: `Informe uma quantidade válida para ${item.nome}.`,
 			};
 		}
+		const conteudo = item.conteudoEmbalagem;
+		if ((conteudo?.quantidade.trim() || conteudo?.unidade)
+			&& (!conteudo.unidade || !medida(conteudo.quantidade, conteudo.unidade))) {
+			return {
+				campo: `conteudo-${item.id}`,
+				mensagem: `Informe uma quantidade e unidade válidas por embalagem para ${item.nome}.`,
+			};
+		}
 		if (item.regraMarca !== "livre" && !item.marca.trim()) {
 			return {
 				campo: `marca-${item.id}`,
@@ -106,7 +115,10 @@ function LinhaItem({
 	pendencia: Pendencia | null;
 }) {
 	const [marcaAberta, abrirMarca] = useState(false);
+	const [embalagemAberta, abrirEmbalagem] = useState(false);
 	const campoMarca = marcaAberta || item.regraMarca !== "livre";
+	const conteudo = item.conteudoEmbalagem ?? { quantidade: "", unidade: "" };
+	const campoEmbalagem = embalagemAberta || item.tipoEmbalagem || conteudo.quantidade || conteudo.unidade;
 	const rotulo = item.nome || "novo item";
 
 	function acessibilidade(id: string) {
@@ -161,6 +173,49 @@ function LinhaItem({
 					</select>
 				</label>
 			</div>
+			{campoEmbalagem && (
+				<div className={estilos.linhaMarca}>
+					<label>
+						Tipo de embalagem
+						<input
+							aria-label={`Tipo de embalagem: ${rotulo}`}
+							placeholder="Ex.: lata ou sachê"
+							maxLength={150}
+							value={item.tipoEmbalagem ?? ""}
+							onChange={(evento) => alterar({ tipoEmbalagem: evento.target.value })}
+						/>
+					</label>
+					<label>
+						Quantidade por embalagem
+						<input
+							id={`conteudo-${item.id}`}
+							inputMode="decimal"
+							placeholder="Ex.: 370"
+							value={conteudo.quantidade}
+							onChange={(evento) => alterar({
+								conteudoEmbalagem: { ...conteudo, quantidade: evento.target.value },
+							})}
+							{...acessibilidade(`conteudo-${item.id}`)}
+						/>
+					</label>
+					<label>
+						Unidade da embalagem
+						<select
+							value={conteudo.unidade}
+							onChange={(evento) => alterar({
+								conteudoEmbalagem: { ...conteudo, unidade: evento.target.value as UnidadeConteudo | "" },
+							})}
+						>
+							<option value="">Selecione</option>
+							<option value="g">g</option>
+							<option value="kg">kg</option>
+							<option value="mL">mL</option>
+							<option value="L">L</option>
+							<option value="un">un.</option>
+						</select>
+					</label>
+				</div>
+			)}
 			{campoMarca && (
 				<div className={estilos.linhaMarca}>
 					<label>
@@ -192,6 +247,11 @@ function LinhaItem({
 				</div>
 			)}
 			<div className={estilos.acoesItem}>
+				{!campoEmbalagem && (
+					<button type="button" className={estilos.textoBotao} onClick={() => abrirEmbalagem(true)}>
+						Especificar embalagem
+					</button>
+				)}
 				{!campoMarca && (
 					<button
 						type="button"
@@ -546,7 +606,8 @@ export function App() {
 					buscas = buscas.map((busca) => busca.motivo === "verificacao_portal"
 						? busca : { ...busca, status: "atualizacao_indisponivel" });
 				}
-				const faltaPrecoReal = !usarHistorico && dados.origem.tipo === "real" && dados.sem_oferta.length > 0;
+				const faltaPrecoReal = !usarHistorico && dados.origem.tipo === "real"
+					&& !dados.planos["1"] && !dados.historico_status;
 				if (faltaPrecoReal || buscas.some(buscaComPrecos)) {
 					try {
 						const recalculo = await consultar(nova, undefined, AbortSignal.timeout(20_000), false, faltaPrecoReal);

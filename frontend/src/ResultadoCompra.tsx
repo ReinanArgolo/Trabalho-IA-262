@@ -36,6 +36,7 @@ function SemPlano({ resultado, historico, aoRevisar, aoCompararConfirmados, aoSu
 	));
 	const falhas: string[] = [];
 	const verificacao: string[] = [];
+	const timeouts: string[] = [];
 	const emColeta: string[] = [];
 	const pendentes: string[] = [];
 	const semPreco: string[] = [];
@@ -46,6 +47,8 @@ function SemPlano({ resultado, historico, aoRevisar, aoCompararConfirmados, aoSu
 		const busca = buscas.get(termo);
 		if (busca?.motivo === "verificacao_portal") {
 			verificacao.push(item.pedido);
+		} else if (busca?.motivo === "timeout_portal" || busca?.motivo === "timeout_portal_pausado") {
+			timeouts.push(item.pedido);
 		} else if (busca?.status === "pendente" || busca?.status === "em_coleta") {
 			emColeta.push(item.pedido);
 		} else if (!busca || statusConcluidos.has(busca.status)) {
@@ -83,6 +86,9 @@ function SemPlano({ resultado, historico, aoRevisar, aoCompararConfirmados, aoSu
 			)}
 			{verificacao.length > 0 && (
 				<p>O portal pediu verificação humana para {lista.format(verificacao)}. A busca ficou pausada; isso não significa que o produto esteja em falta. Você pode tentar atualizar mais tarde.</p>
+			)}
+			{timeouts.length > 0 && (
+				<p>O portal não respondeu a tempo para {lista.format(timeouts)}. Isso não confirma ausência do produto.</p>
 			)}
 			{emColeta.length > 0 && (
 				<p role={historico ? undefined : "status"}>

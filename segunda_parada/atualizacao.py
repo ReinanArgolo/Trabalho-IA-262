@@ -11,7 +11,14 @@ from uuid import uuid4
 
 import psycopg
 
-from segunda_parada.coletor import CIDADES, agora, coletar_lote, normalizar
+from segunda_parada.coletor import (
+    CIDADES,
+    TIMEOUT_PORTAL,
+    TIMEOUT_PORTAL_PAUSADO,
+    agora,
+    coletar_lote,
+    normalizar,
+)
 from segunda_parada.encontrados import tem_oferta, termos_busca
 from segunda_parada.importador import importar_lote
 
@@ -84,6 +91,8 @@ def _executar_coleta(cidade, termos):
     for consulta in consultas:
         if consulta.get("motivo"):
             retorno[consulta["consulta"]]["motivo"] = consulta["motivo"]
+        if consulta.get("etapa"):
+            retorno[consulta["consulta"]]["etapa"] = consulta["etapa"]
     if (any(consulta.get("motivo") == _VERIFICACAO for consulta in consultas)
             and all(consulta["status"] == "erro" for consulta in consultas)):
         _LOG.warning("atualizacao_interrompida cidade=%s lote=%s motivo=%s",
@@ -112,18 +121,21 @@ def _executar_coleta(cidade, termos):
         retorno[termo] = _resultado(consulta["status"], lote, aptas, total)
         if consulta.get("motivo"):
             retorno[termo]["motivo"] = consulta["motivo"]
+        if consulta.get("etapa"):
+            retorno[termo]["etapa"] = consulta["etapa"]
     return retorno
 
 
 class Atualizacoes:
-    """Deduplica buscas e pausa novas coletas quando o portal pede verificação."""
+    """Deduplica buscas e pausa coletas por verificação ou timeouts repetidos."""
 
     def __init__(self, executar=_executar_coleta, consultar=None, *, cooldown_verificacao=None):
         """Inicializa a fila, com coletor e leitura do lote injetáveis.
 
         Consultar recebe a cidade e devolve o lote que o motor usa para
         decidir se um termo já teve uma oferta compatível.
-        cooldown_verificacao é a pausa em segundos para toda a instância,
+        cooldown_verificacao é a pausa em segundos, após verificação ou
+        timeouts consecutivos, para toda a instância,
         ou usa PORTAL_COOLDOWN_SEGUNDOS (60 por padrão). Valores inferiores
         a um segundo levantam ValueError.
         """
@@ -133,6 +145,8 @@ class Atualizacoes:
         self._trava = Lock()
         self._buscas = {}
         self._verificacao_ate = 0.0
+        self._motivo_pausa = _VERIFICACAO
+        self._timeouts_seguidos = 0
         self._cooldown_verificacao = int(
             os.environ.get("PORTAL_COOLDOWN_SEGUNDOS", "60")
             if cooldown_verificacao is None else cooldown_verificacao
@@ -157,13 +171,15 @@ class Atualizacoes:
             for item in sorted(itens, key=lambda item: termos_busca(item)[0]):
                 termos = termos_busca(item)
                 termo = termos[0]
+                conteudo = item.get("conteudo_embalagem") or {}
                 chave = (cidade, tuple(map(normalizar, termos)), item.get("unidade"),
-                         item["produto"], item.get("variante"), item.get("marca"))
+                         item["produto"], item.get("variante"), item.get("marca"),
+                         item.get("tipo_embalagem"), conteudo.get("quantidade"), conteudo.get("unidade"))
                 busca = self._buscas.get(chave)
                 if busca is None:
                     if agora_mono < self._verificacao_ate:
                         resposta.append({"termo": termo, "status": "erro", "id": None,
-                                         "motivo": _VERIFICACAO})
+                                         "motivo": self._motivo_pausa})
                         continue
                     if len(ativos) + len(novas) >= _LIMITE:
                         resposta.append({"termo": termo, "status": "fila_cheia", "id": None})
@@ -192,7 +208,7 @@ class Atualizacoes:
         with self._trava:
             if monotonic() < self._verificacao_ate:
                 for busca in buscas.values():
-                    busca.update(status="erro", motivo=_VERIFICACAO, finalizado_em=agora(),
+                    busca.update(status="erro", motivo=self._motivo_pausa, finalizado_em=agora(),
                                  _expira=self._verificacao_ate)
                 return
             for busca in buscas.values():
@@ -207,10 +223,36 @@ class Atualizacoes:
             for identificador, busca in buscas.items():
                 busca.update(resultados.get(identificador, {"status": "falhou"}))
                 espera = (_INTERVALO_FALHA if busca["status"] in {"erro", "falhou"} else _RECONSULTA)
-                expira = (self._verificacao_ate if busca.get("motivo") == _VERIFICACAO
-                          else monotonic() + espera)
+                motivo = busca.get("motivo")
+                if motivo in {_VERIFICACAO, TIMEOUT_PORTAL_PAUSADO}:
+                    expira = self._verificacao_ate
+                elif motivo == TIMEOUT_PORTAL:
+                    expira = max(monotonic(), self._verificacao_ate)
+                else:
+                    expira = monotonic() + espera
                 busca.update(finalizado_em=agora(), _expira=expira)
                 _LOG.info("atualizacao_finalizada %s", self._publico(busca))
+
+    def _atualizar_circuito(self, cidade, consultados):
+        with self._trava:
+            motivos = [passo.get("motivo") for passo in consultados.values()]
+            if _VERIFICACAO in motivos:
+                motivo = _VERIFICACAO
+            else:
+                for passo in consultados.values():
+                    if passo.get("motivo") == TIMEOUT_PORTAL:
+                        self._timeouts_seguidos += 1
+                    elif passo.get("etapa") and passo["status"] not in {"erro", "falhou"}:
+                        self._timeouts_seguidos = 0
+                if self._timeouts_seguidos < 2 and TIMEOUT_PORTAL_PAUSADO not in motivos:
+                    return False
+                motivo = TIMEOUT_PORTAL_PAUSADO
+            self._verificacao_ate = monotonic() + self._cooldown_verificacao
+            self._motivo_pausa = motivo
+            self._timeouts_seguidos = 0
+        _LOG.info("portal_circuito_aberto cidade=%s motivo=%s pausa_segundos=%s",
+                  cidade, motivo, self._cooldown_verificacao)
+        return True
 
     def _tentar_termos(self, cidade, buscas):
         pendentes = dict(buscas)
@@ -222,13 +264,11 @@ class Atualizacoes:
             if not rodada:
                 break
             consultados = self._executar(cidade, sorted(set(rodada.values())))
-            bloqueado = any(passo.get("motivo") == _VERIFICACAO
-                            for passo in consultados.values())
-            if bloqueado:
-                with self._trava:
-                    self._verificacao_ate = monotonic() + self._cooldown_verificacao
-                _LOG.info("portal_circuito_aberto cidade=%s pausa_segundos=%s",
-                          cidade, self._cooldown_verificacao)
+            bloqueado = self._atualizar_circuito(cidade, consultados)
+            acesso_expirou = any(
+                passo.get("motivo") == TIMEOUT_PORTAL and passo.get("etapa") == "abrir_portal"
+                for passo in consultados.values()
+            )
             lote = self._consultar(cidade) if self._consultar and any(
                 resultado["status"] in {"coletado", "encontrado"}
                 for resultado in consultados.values()
@@ -239,7 +279,8 @@ class Atualizacoes:
                 compativel = bool(lote and tem_oferta(cidade, busca["_item"], lote))
                 historico = tentativas[identificador]
                 historico.append({"termo": termo, **atual, "compativel": compativel})
-                if not compativel and not bloqueado and ordem + 1 < len(busca["_termos"]):
+                if (not compativel and not bloqueado and not acesso_expirou
+                        and ordem + 1 < len(busca["_termos"])):
                     continue
                 if compativel:
                     final = {**atual, "status": "coletado"}

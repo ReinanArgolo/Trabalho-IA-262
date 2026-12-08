@@ -2,26 +2,28 @@
 
 import re
 from decimal import Decimal, InvalidOperation
-from itertools import pairwise
 
 from segunda_parada.cesta import comparar_cesta
 from segunda_parada.coletor import normalizar
+from segunda_parada.identidade import (
+    chave_identidade,
+    embalagem_observada,
+    produto_canonico,
+    tipo_embalagem,
+    tipos_compativeis,
+    variante_compativel,
+)
 
 _IGNORADAS = {"de", "da", "do", "das", "dos", "a", "em", "e"}
 _EQUIVALENTES = {
-    "maizena": "maisena", "zero": "sem", "zoro": "sem", "cond": "condensado",
+    "maizena": "maisena", "cond": "condensado", "achoc": "achocolatado",
     "cong": "congelado", "congelada": "congelado", "suina": "suino",
-}
-_DERIVADOS_DO_LEITE = {"condensado", "creme", "po", "fermentado", "composto", "coco"}
-_TIPOS_DISTINTOS = {
-    "cafe": {"capsula", "capsulas", "cappuccino", "capuccino", "filtro", "coador",
-             "bebida", "sabor", "composto"},
-    "camarao": {"defumado", "seco", "po"},
-    "leite": _DERIVADOS_DO_LEITE,
 }
 _PREFIXOS_DE_SECAO = {"flv", "hortifruti"}
 _CREAM_CRACKER = re.compile(r"\bcream[ -]*crack?er\b", re.IGNORECASE)
-_FATORES_EMBALAGEM = {"g": 1, "kg": 1000, "mL": 1, "L": 1000}
+_FATORES_EMBALAGEM = {"g": 1, "kg": 1000, "mL": 1, "L": 1000, "un": 1}
+_VENDA_UNIDADE = re.compile(r"(?:/\s*|\bpor\s+)un(?:idade)?\b")
+_VENDA_EMBALAGEM = re.compile(r"(?:/\s*|\bpor\s+)(?:embalagem|pacote)\b")
 _BUSCAS_ACOUGUE = {
     ("peito de frango", "file congelado"): ("filé peito frango", "peito de frango"),
     ("presunto", ""): ("presunto fatiado", "presunto cozido"),
@@ -38,16 +40,6 @@ def _chave_acougue(item):
     return normalizar(item["produto"]), normalizar(item.get("variante") or "")
 
 
-def _cafe_melitta(item):
-    return (normalizar(item["produto"]) == "cafe"
-            and normalizar(item.get("marca") or "") == "melitta")
-
-
-def _achocolatado_nescau(item):
-    return (normalizar(item["produto"]) == "achocolatado"
-            and normalizar(item.get("marca") or "") == "nescau")
-
-
 def _formato_venda(observacao):
     referencia = normalizar(observacao.get("referencia_venda") or "")
     descricao = normalizar(observacao["descricao"])
@@ -58,65 +50,61 @@ def _formato_venda(observacao):
     if re.search(r"\bkg\b", descricao) and not observacao.get("quantidade"):
         return "kg_nao_confirmado"
     gtin = (observacao.get("gtin") or "").lstrip("0")
-    embalagem_explicita = re.search(r"(?:/\s*|\bpor\s+)(?:embalagem|pacote)\b", referencia)
-    if observacao.get("quantidade") and (embalagem_explicita or (gtin and not gtin.startswith("2"))):
+    if _VENDA_UNIDADE.search(referencia) or _VENDA_EMBALAGEM.search(referencia):
+        return "embalagem"
+    if observacao.get("quantidade") and gtin and not gtin.startswith("2"):
         return "embalagem"
     return "unidade_nao_confirmada"
 
 
 def termo_busca(item: dict) -> str:
-    """Obtém o texto a consultar no portal a partir de um item da cesta.
-
-    Usa o GTIN quando preenchido, a marca curta para Nescau ou reúne
-    produto, variante e marca em um termo limitado a 150 caracteres.
-    """
+    """Monta a busca principal por GTIN ou por descrição curta, sem gramatura."""
     if item.get("gtin"):
         return item["gtin"]
-    if _achocolatado_nescau(item):
-        return "nescau"
-    partes = (item["produto"], item.get("variante"), item.get("marca"))
+    partes = (item["produto"], item.get("marca") or item.get("variante"))
     termo = " ".join(" ".join(p for p in partes if p).split())
     return _CREAM_CRACKER.sub("cream cracker", termo)[:150].rstrip()
 
 
 def _tokens(texto):
-    palavras = re.findall(r"[a-z0-9]+", _CREAM_CRACKER.sub("cream cracker", normalizar(texto)))
-    return [_EQUIVALENTES.get(p, p) for p in palavras if p not in _IGNORADAS]
+    texto = _CREAM_CRACKER.sub("cream cracker", texto)
+    return [_EQUIVALENTES.get(p, p) for p in chave_identidade(texto).split() if p not in _IGNORADAS]
 
 
 def termos_busca(item: dict) -> list[str]:
-    """Retorna o termo completo e alternativas com validação na descrição.
+    """Gera candidatos de busca; a confirmação é feita no rótulo, não no termo.
 
-    Para o item informado, valida os termos sugeridos pelo Gemini contra as
-    palavras da identidade. Só permite omitir a categoria quando há variante,
-    e nunca omite uma marca exigida nem amplia uma consulta por GTIN. Para
-    carnes sem marca, acrescenta buscas dirigidas: o termo não garante que o
-    resultado seja o produto, corte ou variante pedidos. Para café Melitta,
-    busca também pela marca isolada e confirma o produto na descrição.
+    Mantém GTIN explícito sem ampliar. Sugestões textuais só usam termos
+    presentes na identidade do pedido. Sem resultado, tenta também o núcleo
+    da categoria ou a marca, sempre revalidando as restrições originais.
     """
     principal = termo_busca(item)
     if item.get("gtin"):
         return [principal]
-    permitidas = set(_tokens(principal))
-    obrigatorias = set(_tokens(item.get("variante") or item["produto"]))
-    obrigatorias.update(_tokens(item.get("marca") or ""))
+    marca = item.get("marca")
+    variante = item.get("variante")
+    especifico = " ".join(parte for parte in (item["produto"], variante, marca) if parte)
+    permitidas = set(_tokens(especifico))
+    obrigatorias = set(_tokens(variante or item["produto"]))
+    obrigatorias.update(_tokens(marca or ""))
     termos = [principal]
-    vistos = {normalizar(principal)}
-    if _cafe_melitta(item):
-        termos.append(item["marca"])
-        vistos.add(normalizar(item["marca"]))
-    if _achocolatado_nescau(item):
-        return [principal, "achocolatado nescau"]
-    if not item.get("marca"):
-        for termo in _BUSCAS_ACOUGUE.get(_chave_acougue(item), ()):
-            termos.append(termo)
-            vistos.add(normalizar(termo))
-    for sugestao in item.get("termos_busca", []):
-        termo = " ".join(sugestao.split())
-        if normalizar(termo) not in vistos and obrigatorias <= set(_tokens(termo)) <= permitidas:
-            termos.append(termo)
-            vistos.add(normalizar(termo))
-    return termos
+    if marca:
+        termos.append(especifico)
+    else:
+        termos.extend(_BUSCAS_ACOUGUE.get(_chave_acougue(item), ()))
+    termos.extend(
+        termo for termo in item.get("termos_busca", [])
+        if obrigatorias <= set(_tokens(termo)) <= permitidas
+    )
+    if marca:
+        termos.append(marca)
+    termos.append(item["produto"])
+    unicos = {}
+    for termo in termos:
+        termo = " ".join(termo.split())[:150].rstrip()
+        if termo:
+            unicos.setdefault(chave_identidade(termo), termo)
+    return list(unicos.values())
 
 
 def _descricao_acougue(chave, palavras):
@@ -138,55 +126,49 @@ def _descricao_acougue(chave, palavras):
             and not descricao & {"bacon", "linguica", "torresmo", "pururuca", "salame"})
 
 
+def _contem_sequencia(texto, trecho):
+    return not trecho or f" {' '.join(trecho)} " in f" {' '.join(texto)} "
+
+
 def _parece_corresponder(item, observacao):
-    cafe_melitta = _cafe_melitta(item)
-    if _achocolatado_nescau(item):
-        descricao = set(_tokens(observacao["descricao"]))
-        if item.get("gtin") and item["gtin"] != observacao.get("gtin"):
-            return False
-        variante = set(_tokens(item.get("variante") or ""))
-        return ("nescau" in descricao and bool({"achoc", "achocolatado"} & descricao)
-                and variante <= descricao and not {"bebida", "cereal", "biscoito"} & descricao)
-    if item.get("gtin") and not cafe_melitta:
-        return item["gtin"] == observacao.get("gtin")
-    if item.get("gtin") and item["gtin"] != observacao.get("gtin"):
+    gtin = item.get("gtin")
+    if gtin and gtin != observacao.get("gtin"):
         return False
-    # Para Melitta, a descrição exige categoria e marca juntas na mesma
-    # observação, mesmo quando ela tiver vindo de outro termo de café.
-    if not cafe_melitta and not any(
-        _tokens(observacao["termo"]) == _tokens(termo) for termo in termos_busca(item)
-    ):
-        return False
-    produto = _tokens(item["produto"])
+    categoria, variante_implicita = produto_canonico(item["produto"])
+    variante = item.get("variante") or variante_implicita or ""
+    produto = _tokens(categoria)
     descricao = _tokens(observacao["descricao"])
     if descricao and descricao[0] in _PREFIXOS_DE_SECAO and descricao[0] not in produto:
         descricao = descricao[1:]
+    if not produto or not descricao:
+        return False
+
+    embalagem = item.get("tipo_embalagem")
+    if embalagem and embalagem_observada(
+        observacao["descricao"], embalagem,
+    ) != tipo_embalagem(embalagem):
+        return False
+    if not _contem_sequencia(descricao, _tokens(item.get("marca") or "")):
+        return False
+
     chave = _chave_acougue(item)
-    if descricao and chave in _BUSCAS_ACOUGUE:
-        return (_descricao_acougue(chave, descricao)
-                and set(_tokens(item.get("marca") or "")) <= set(descricao))
-    identidade = (item["produto"], item.get("variante"), item.get("marca"))
-    palavras_pedidas = _tokens(" ".join(filter(None, identidade)))
-    pedido = set(palavras_pedidas)
-    if not produto or not descricao or produto[0] != descricao[0]:
+    if chave in _BUSCAS_ACOUGUE:
+        return _descricao_acougue(chave, descricao)
+    if not gtin and descricao[:len(produto)] != produto:
         return False
-    for primeiro, segundo in pairwise(palavras_pedidas):
-        if primeiro != "sem":
-            continue
-        if not any(par in {("sem", segundo), ("0", segundo)} for par in pairwise(descricao)):
-            return False
-        pedido.discard("sem")
-    if not pedido.issubset(descricao):
-        return False
-    return not ((_TIPOS_DISTINTOS.get(produto[0], set()) & set(descricao)) - pedido)
+    texto = " ".join(descricao)
+    atributos = " ".join(_tokens(variante))
+    return variante_compativel(atributos, texto) and tipos_compativeis(
+        categoria, f"{atributos} {embalagem or ''}", texto,
+    )
 
 
 def encontrar_precos(itens: list[dict], observacoes: list[dict]) -> list[dict]:
     """Mostra até cinco preços observados por item sem vínculo no catálogo.
 
-    A seleção exige identidade por GTIN exato ou descrição compatível e uma
-    busca pertinente, salvo produtos com identificação explícita, como café
-    Melitta. Retorna observações sem inferir estoque ou preço total.
+    A seleção exige identidade por GTIN exato ou descrição compatível. O
+    termo da coleta fica como proveniência, nunca como filtro de identidade.
+    Retorna observações sem inferir estoque ou preço total.
 
     Args:
         itens: Itens ainda sem oferta utilizável pelo motor.
@@ -222,31 +204,26 @@ def ofertas_por_embalagem(itens: list[dict], observacoes: list[dict]) -> list[di
 
     Recebe itens sem oferta e observações da mesma cidade, das mais recentes
     para as mais antigas. Exige medida de embalagem ou preço explícito por kg,
-    com identidade comprovada pelo GTIN ou pela descrição. Café Melitta exige
-    marca no rótulo e GTIN comercial antes de aceitar embalagem. Não grava
-    vínculos no catálogo e preserva descrição, lote e critério.
+    com identidade comprovada pelo GTIN ou pela descrição. Para marcas
+    exigidas, a marca deve aparecer no rótulo. Não grava vínculos no
+    catálogo e preserva descrição, lote e critério.
     """
     vistos = set()
     ofertas = []
     for item in itens:
-        cafe_melitta = _cafe_melitta(item)
-        marca_comprovavel = cafe_melitta or _achocolatado_nescau(item)
-        if not marca_comprovavel and (item.get("marca") or item.get("aceita_troca")):
-            continue
-        tipo = _tokens(" ".join(filter(None, (item["produto"], item.get("variante")))))
         por_gtin = bool(item.get("gtin"))
-        if not (por_gtin or marca_comprovavel or len(set(tipo)) >= 2
-                or _chave_acougue(item) in _BUSCAS_ACOUGUE):
-            continue
         for observacao in observacoes:
             formato = _formato_venda(observacao)
             if formato not in {"kg", "embalagem"} or not _parece_corresponder(item, observacao):
                 continue
-            if marca_comprovavel and (formato != "embalagem" or not observacao.get("gtin")
-                                     or observacao["gtin"].lstrip("0").startswith("2")):
-                continue
             quantidade = observacao.get("quantidade")
-            fator = _FATORES_EMBALAGEM.get(observacao.get("unidade"))
+            unidade = observacao.get("unidade")
+            referencia = normalizar(observacao.get("referencia_venda") or "")
+            por_unidade = bool(_VENDA_UNIDADE.search(referencia))
+            if formato == "embalagem" and not quantidade:
+                # Há preço de uma unidade comercial, mas não há prova do seu peso.
+                quantidade, unidade = "1", "un"
+            fator = _FATORES_EMBALAGEM.get(unidade)
             if formato == "embalagem" and not fator:
                 continue
             if formato == "embalagem":
@@ -257,7 +234,7 @@ def ofertas_por_embalagem(itens: list[dict], observacoes: list[dict]) -> list[di
                 if not medida.is_finite() or medida <= 0 or medida != medida.to_integral_value():
                     continue
             identidade = (item["produto"], item.get("variante"), item.get("marca"),
-                          observacao["filial_id"],
+                          item.get("tipo_embalagem"), observacao["filial_id"],
                           observacao.get("gtin") or normalizar(observacao["descricao"]), formato)
             if identidade in vistos:
                 continue
@@ -265,7 +242,11 @@ def ofertas_por_embalagem(itens: list[dict], observacoes: list[dict]) -> list[di
             ofertas.append({
                 **observacao,
                 "produto": item["produto"], "variante": item.get("variante"),
-                "marca": item.get("marca") if marca_comprovavel else None,
+                "marca": item.get("marca"),
+                "quantidade": quantidade, "unidade": unidade, "vendido_por_unidade": por_unidade,
+                "tipo_embalagem": embalagem_observada(
+                    observacao["descricao"], item.get("tipo_embalagem"),
+                ),
                 "formato_venda": formato,
                 "criterio_identificacao": "gtin_exato" if por_gtin else "descricao_e_unidade_de_venda",
             })

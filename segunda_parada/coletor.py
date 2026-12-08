@@ -46,6 +46,14 @@ class _VerificacaoPortal(RuntimeError):
     """Identifica a exigência de confirmação humana antes de novas consultas."""
 
 
+class _TempoAberturaPortal(RuntimeError):
+    """Identifica atraso de navegação antes de selecionar cidade ou buscar."""
+
+
+TIMEOUT_PORTAL = "timeout_portal"
+TIMEOUT_PORTAL_PAUSADO = "timeout_portal_pausado"
+
+
 def _verificar_desafio(url):
     if urlsplit(url).path.rstrip("/") == "/challenge":
         raise _VerificacaoPortal("O portal exigiu verificação humana para continuar.")
@@ -97,7 +105,7 @@ def extrair_observacao(cartao, cidade, termo, lote_id, coletado_em):
 
     preco = re.fullmatch(
         r"R\$\s*(\d{1,3}(?:\.\d{3})+|\d+),(\d{2})"
-        r"(?:\s*((?:/|por\s+)(?:\s*kg|\s*embalagem|\s*pacote)))?",
+        r"(?:\s*((?:/|por\s+)\s*(?:kg|embalagem|pacote|unidade|un\.?)))?",
         cartao["preco"], flags=re.IGNORECASE,
     )
     if not preco or not cartao["descricao"] or not cartao["loja"] or not cartao["venda"]:
@@ -170,7 +178,11 @@ def preparar_cidade(page, cidade, *, eventos=None):
     from playwright.sync_api import TimeoutError as PlaywrightTimeout
     from playwright.sync_api import expect
 
-    resposta = page.goto(URL, wait_until="load")
+    try:
+        resposta = page.goto(URL, wait_until="domcontentloaded")
+    except PlaywrightTimeout as erro:
+        _verificar_desafio(page.url)
+        raise _TempoAberturaPortal("O portal não abriu a tempo.") from erro
     _verificar_desafio(page.url)
     if resposta is None or not resposta.ok:
         codigo = resposta.status if resposta else "sem resposta"
@@ -302,8 +314,11 @@ def coletar_consulta(page, item, lote_id):
     cidade, termo = item["cidade"], item["consulta"]
     envios = []
     item["reenvios"] = envios
+    item["etapa"] = "selecionar_cidade"
     preparar_cidade(page, cidade, eventos=envios)
+    item["etapa"] = "consultar_produto"
     cartoes = consultar(page, cidade, termo, eventos=envios)
+    item["etapa"] = "validar_cartoes"
     item["cartoes"] = len(cartoes)
     item["coletado_em"] = agora()
     observacoes = {}
@@ -375,6 +390,7 @@ def coletar_lote(
 
     try:
         from playwright.sync_api import Error as PlaywrightError
+        from playwright.sync_api import TimeoutError as PlaywrightTimeout
         from playwright.sync_api import sync_playwright
     except ModuleNotFoundError as erro:
         if erro.name != "playwright":
@@ -388,6 +404,7 @@ def coletar_lote(
     relatorio = {"lote_id": lote_id, "consultas": []}
     falhou = False
     verificacao = None
+    timeouts_seguidos = 0
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=not visivel)
@@ -398,15 +415,29 @@ def coletar_lote(
                     if verificacao:
                         item.update(status="erro", motivo="verificacao_portal", mensagem=verificacao)
                         continue
+                    if timeouts_seguidos >= 2:
+                        item.update(status="erro", motivo=TIMEOUT_PORTAL_PAUSADO, etapa="antes_da_busca")
+                        continue
                     page = browser.new_page()
                     page.set_default_timeout(20000)
                     try:
                         # Um contexto novo isola a cidade e os resultados da consulta anterior.
                         observacoes.extend(coletar_consulta(page, item, lote_id))
+                        timeouts_seguidos = 0
                     except _VerificacaoPortal as erro:
                         falhou = True
                         verificacao = str(erro)
                         item.update(status="erro", motivo="verificacao_portal", mensagem=verificacao)
+                    except (_TempoAberturaPortal, PlaywrightTimeout) as erro:
+                        falhou = True
+                        if urlsplit(page.url).path.rstrip("/") == "/challenge":
+                            verificacao = "O portal exigiu verificação humana para continuar."
+                            item.update(status="erro", motivo="verificacao_portal", mensagem=verificacao)
+                        else:
+                            timeouts_seguidos += 1
+                            if isinstance(erro, _TempoAberturaPortal):
+                                item["etapa"] = "abrir_portal"
+                            item.update(status="erro", motivo=TIMEOUT_PORTAL, mensagem=str(erro))
                     except (PlaywrightError, RuntimeError) as erro:
                         falhou = True
                         item["status"] = "erro"

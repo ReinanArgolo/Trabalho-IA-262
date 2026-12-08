@@ -71,14 +71,15 @@ def criar_api(consultar=None, interpretar=None, atualizacoes=None, *, historico=
     def executar(cesta, mensagem, atualizar=True, simulado=False, usar_historico=False):
         identificador = uuid4().hex
         fonte_turno = lote_simulado if simulado else fonte
+        historico_permitido = not simulado and (usar_historico or not atualizar or atualizacoes is None)
         evento = {"id": identificador, "horario": agora(), "entrada": mensagem,
-                  "antes": cesta.model_dump(), "usar_historico": usar_historico and not simulado,
+                  "antes": cesta.model_dump(), "usar_historico": historico_permitido,
                   "modelo": modelo if mensagem and interpretar is None else None,
                   "fonte": getattr(fonte_turno, "__name__", type(fonte_turno).__name__)}
         try:
             fluxo = grafo_demo if simulado else grafo
             turno = fluxo.invoke({
-                "cesta": cesta, "entrada": mensagem, "usar_historico": usar_historico and not simulado,
+                "cesta": cesta, "entrada": mensagem, "usar_historico": historico_permitido,
             })
         except (RuntimeError, ValueError, OSError) as erro:
             evento.update(erro=type(erro).__name__)

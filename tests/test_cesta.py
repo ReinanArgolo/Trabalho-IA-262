@@ -48,6 +48,46 @@ class CestaTest(unittest.TestCase):
         self.assertEqual((compra["embalagens"], compra["comprado"]), (3, 1500))
         self.assertEqual(planos[1]["total_centavos"], 1500)
 
+    def test_embalagem_e_conteudo_nao_se_confundem_com_quantidade_pedida(self):
+        """Conta duas latas de 370 g e rejeita sachê, lata menor e tipo desconhecido."""
+        item = {"produto": "feijão", "quantidade": "2", "unidade": "un",
+                "tipo_embalagem": "lata", "conteudo_embalagem": {"quantidade": "370", "unidade": "g"}}
+        oferta = {"produto": "feijão", "cidade": "Itabuna", "filial": "A",
+                  "quantidade": "0.370", "unidade": "kg", "preco_centavos": 850}
+        opcoes = [
+            {**oferta, "descricao": "FEIJÃO SACHÊ 370 G", "preco_centavos": 450},
+            {**oferta, "descricao": "FEIJÃO LATA 300 G", "quantidade": "0.300"},
+            {**oferta, "descricao": "FEIJÃO 370 G", "preco_centavos": 600},
+            {**oferta, "descricao": "FEIJÃO LATA 370 G"},
+        ]
+        dados = {**self.dados, "itens": [item], "lote": {**self.dados["lote"], "ofertas": opcoes}}
+        plano = comparar_cesta(**dados)["planos"][1]
+        self.assertEqual(plano["total_centavos"], 1700)
+        confirma, = plano["compras"]
+        self.assertEqual((confirma["embalagens"], confirma["comprado"]), (2, 740))
+
+    def test_reconhece_atributo_do_catalogo_sem_aceitar_subtipos_distintos(self):
+        """Casa zero lactose com sem lactose, sem tratar cápsulas como café padrão."""
+        oferta = {"cidade": "Itabuna", "filial": "A", "quantidade": 1,
+                  "preco_centavos": 599, "unidade": "L"}
+        itens = [{"produto": "leite", "variante": "sem lactose", "quantidade": 2, "unidade": "L"}]
+        leite = {**oferta, "produto": "leite", "variante": "UHT ZERO LACTOSE"}
+        lote = {**self.dados["lote"], "ofertas": [leite]}
+        self.assertEqual(comparar_cesta(itens, lote, "Itabuna")["planos"][1]["total_centavos"], 1198)
+        itens = [{"produto": "café", "quantidade": 1, "unidade": "pct"}]
+        lote["ofertas"] = [{**oferta, "produto": "café", "variante": "cápsulas"}]
+        self.assertFalse(comparar_cesta(itens, lote, "Itabuna")["planos"])
+
+    def test_preserva_preco_recente_quando_sku_aparece_em_duas_origens(self):
+        """Impede um preço bruto mais antigo de substituir o preço recente do mesmo SKU."""
+        recente = {**self.dados["lote"]["ofertas"][0], "gtin": "7891000000000",
+                   "observado_em": "2026-12-05T12:00:00+00:00"}
+        anterior = {**recente, "preco_centavos": 299,
+                    "observado_em": "2026-12-04T12:00:00+00:00", "formato_venda": "embalagem"}
+        lote = {**self.dados["lote"], "ofertas": [recente, anterior]}
+        plano = comparar_cesta([self.dados["itens"][0]], lote, "Itabuna")["planos"][1]
+        self.assertEqual(plano["total_centavos"], 1200)
+
     def test_lacunas(self):
         """Ignora marcas incompatíveis e ofertas de outra cidade."""
         self.dados["itens"][0]["marca"] = "Outra"

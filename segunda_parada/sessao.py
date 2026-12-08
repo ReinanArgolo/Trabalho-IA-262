@@ -8,9 +8,10 @@ from typing import Annotated, Literal, TypedDict
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, ConfigDict, Field
 
-from segunda_parada.cesta import ajustar_orcamento, chave_texto, comparar_cesta, comparar_parcial
+from segunda_parada.cesta import ajustar_orcamento, comparar_cesta, comparar_parcial
 from segunda_parada.coletor import normalizar
 from segunda_parada.encontrados import encontrar_precos, ofertas_por_embalagem, termo_busca
+from segunda_parada.identidade import ALIASES, chave_identidade, produto_canonico, tipo_embalagem
 from segunda_parada.kmeans import agrupar_perfis_filiais, extrair_perfis_filiais
 
 _LOG = logging.getLogger(__name__)
@@ -42,36 +43,15 @@ _NAO_DESTINO = re.compile(
 _PEDIDO_COMPRA = re.compile(
     r"\b(?:compr\w*|compar\w*|procur\w*|pesquis\w*|mercad\w*|cesta|precos?)\b",
 )
-_ALIASES = {
-    "cafe": ("café", None),
-    "achocolatado em po": ("achocolatado", "em pó"),
-    "achocolatado em pó": ("achocolatado", "em pó"),
-    "leite integral uht": ("leite", "integral UHT"),
-    "leite sem lactose": ("leite", "sem lactose"),
-    "leite zero lactose": ("leite", "sem lactose"),
-    "biscoito maizena": ("biscoito de maisena", None),
-    "biscoito de maizena": ("biscoito de maisena", None),
-    "biscoito maisena": ("biscoito de maisena", None),
-    "biscoito creamcraker": ("biscoito cream cracker", None),
-    "biscoito creamcracker": ("biscoito cream cracker", None),
-    "biscoito cream craker": ("biscoito cream cracker", None),
-    "feijão carioca": ("feijão", "carioca"),
-    "filé de peito de frango congelado": ("peito de frango", "filé congelado"),
-    "file de peito de frango congelado": ("peito de frango", "filé congelado"),
-    "peito de frango filé congelado": ("peito de frango", "filé congelado"),
-    "carne suína": ("carne de porco", None),
-    "carne suina": ("carne de porco", None),
-    "arroz branco": ("arroz", "branco tipo 1"),
-    "café tradicional": ("café", "tradicional"),
-    "açúcar cristal": ("açúcar", "cristal"),
-    "óleo de soja": ("óleo", "de soja"),
-    "macarrão espaguete": ("macarrão", "espaguete"),
-    "farinha de trigo sem fermento": ("farinha de trigo", "sem fermento"),
-    "sal refinado iodado": ("sal", "refinado iodado"),
-    "aveia flocos finos": ("aveia", "flocos finos"),
-    "aveia em flocos finos": ("aveia", "flocos finos"),
-    "molho de tomate tradicional": ("molho de tomate", "tradicional"),
-}
+
+
+
+class ConteudoEmbalagem(BaseModel):
+    """Representa a medida exigida por embalagem, não a quantidade a comprar."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    quantidade: Quantidade
+    unidade: Literal["g", "kg", "mL", "L", "un"]
 
 
 class Item(BaseModel):
@@ -82,6 +62,8 @@ class Item(BaseModel):
     quantidade: Quantidade | None = None
     unidade: Unidade | None = None
     variante: Texto | None = None
+    tipo_embalagem: Texto | None = None
+    conteudo_embalagem: ConteudoEmbalagem | None = None
     marca: Texto | None = None
     gtin: Annotated[str, Field(pattern=r"^(\d{8}|\d{12,14})$")] | None = None
     regra_marca: Literal["livre", "preferida", "obrigatoria"] | None = None
@@ -103,6 +85,7 @@ class EdicaoItem(Item):
     """Descreve mudanças explícitas em um item ou a sua remoção."""
 
     remover: bool = False
+    limpar_embalagem: bool = False
 
 
 class Alteracao(BaseModel):
@@ -170,19 +153,15 @@ def _destino_no_texto(entrada, alteracao):
     return "duas_cidades" if destinos else None
 
 
-def _canonico(produto):
-    return _ALIASES.get(chave_texto(produto), (produto, None))
-
-
 def _variante_explicita(produto, variante, entrada):
     # Só completa o subtipo se a descrição específica estiver escrita pelo usuário.
-    nome = chave_texto(produto)
-    mensagem = chave_texto(entrada)
-    for alias, (categoria, especifica) in _ALIASES.items():
-        if (chave_texto(categoria) == nome
-                and alias in mensagem
+    nome = chave_identidade(produto)
+    mensagem = chave_identidade(entrada)
+    for alias, (categoria, especifica) in ALIASES.items():
+        if (chave_identidade(categoria) == nome
+                and re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", mensagem)
                 and especifica
-                and (not variante or chave_texto(variante) in chave_texto(especifica))):
+                and (not variante or chave_identidade(variante) in chave_identidade(especifica))):
             return especifica
     return variante
 
@@ -190,7 +169,7 @@ def _variante_explicita(produto, variante, entrada):
 def _recuperar_medida(produto, patch, entrada):
     # Só usa medidas escritas junto ao produto reconhecido pelo Gemini.
     nome = normalizar(produto)
-    nomes = {nome, *(alias for alias, (categoria, _) in _ALIASES.items()
+    nomes = {nome, *(alias for alias, (categoria, _) in ALIASES.items()
                      if normalizar(categoria) == nome)}
     nomes_re = "|".join(map(re.escape, sorted(nomes, key=len, reverse=True)))
     unidades = {"l": "L", "litro": "L", "litros": "L", "ml": "mL",
@@ -224,20 +203,27 @@ def _atualizar(cesta, alteracao, entrada):
     if alteracao.limpar_taxa and alteracao.taxa_centavos is None:
         dados["taxa_centavos"] = None
     for edicao in alteracao.itens:
-        produto, variante = _canonico(edicao.produto)
-        chave = chave_texto(produto)
+        produto, variante = produto_canonico(edicao.produto)
+        chave = chave_identidade(produto)
         variante_pedida = edicao.variante or variante
         correspondencias = [
             i for i, atual in enumerate(itens)
-            if chave_texto(_canonico(atual["produto"])[0]) == chave
+            if chave_identidade(produto_canonico(atual["produto"])[0]) == chave
         ]
         if variante_pedida:
             exatas = [
                 i for i in correspondencias
-                if chave_texto(itens[i].get("variante") or "") == chave_texto(variante_pedida)
+                if chave_identidade(itens[i].get("variante") or "") == chave_identidade(variante_pedida)
             ]
             correspondencias = exatas or [
                 i for i in correspondencias if not itens[i].get("variante")
+            ]
+        if edicao.tipo_embalagem and not edicao.limpar_embalagem:
+            tipo_pedido = tipo_embalagem(edicao.tipo_embalagem)
+            exatas = [i for i in correspondencias
+                      if tipo_embalagem(itens[i].get("tipo_embalagem") or "") == tipo_pedido]
+            correspondencias = exatas or [
+                i for i in correspondencias if not itens[i].get("tipo_embalagem")
             ]
         if len(correspondencias) > 1:
             raise ValueError(f"Há mais de um item para {produto}. Edite esse item na cesta.")
@@ -247,9 +233,9 @@ def _atualizar(cesta, alteracao, entrada):
                 itens.pop(indice)
             continue
         patch = edicao.model_dump(
-            exclude_none=True, exclude_unset=True, exclude={"produto", "remover"},
+            exclude_none=True, exclude_unset=True, exclude={"produto", "remover", "limpar_embalagem"},
         )
-        if "quantidade" not in patch or "unidade" not in patch:
+        if ("quantidade" not in patch or "unidade" not in patch) and not patch.get("conteudo_embalagem"):
             recuperado = _recuperar_medida(produto, patch, entrada)
             if recuperado:
                 patch.update(recuperado)
@@ -263,6 +249,10 @@ def _atualizar(cesta, alteracao, entrada):
             ajustes.append({"produto": produto, "motivo": "gtin_nao_informado_no_turno"})
         atual = itens[indice] if indice is not None else {"produto": produto, "variante": variante}
         atual = {**atual, **patch}
+        if edicao.limpar_embalagem:
+            for campo in ("tipo_embalagem", "conteudo_embalagem"):
+                if campo not in patch:
+                    atual.pop(campo, None)
         if patch.get("regra_marca") == "livre":
             atual["marca"] = None
         elif "marca" in patch and atual.get("regra_marca") in (None, "livre"):
@@ -289,6 +279,7 @@ def _pendencia(cesta, alteracao):
         return "Em qual cidade você vai comprar: Ilhéus ou Itabuna?"
     quantidades = []
     marcas = []
+    embalagens = []
     for item in cesta.itens:
         if item.quantidade is None or item.unidade is None:
             quantidades.append(item.produto)
@@ -298,18 +289,24 @@ def _pendencia(cesta, alteracao):
                 quantidades.append(item.produto)
         if item.regra_marca in ("preferida", "obrigatoria") and item.marca is None:
             marcas.append(item.produto)
+        if conteudo := item.conteudo_embalagem:
+            base = Decimal(conteudo.quantidade.replace(",", ".")) * _FATORES[conteudo.unidade]
+            if base <= 0 or base != base.to_integral_value():
+                embalagens.append(item.produto)
     perguntas = []
     if quantidades:
         perguntas.append(f"Informe a quantidade e a unidade de: {', '.join(quantidades)}.")
     if marcas:
         perguntas.append(f"Qual marca devo considerar para: {', '.join(marcas)}?")
+    if embalagens:
+        perguntas.append(f"Informe uma medida válida por embalagem para: {', '.join(embalagens)}.")
     return " ".join(perguntas) or None
 
 
 def _normalizar_cafe(cesta, ajustes):
     itens = []
     for item in cesta.itens:
-        produto, variante = _canonico(item.produto)
+        produto, variante = produto_canonico(item.produto)
         if normalizar(produto) != "cafe":
             itens.append(item)
             continue
@@ -332,7 +329,7 @@ def _itens_motor(cesta):
     itens = []
     for item in cesta.itens:
         dados = item.model_dump(exclude_none=True, exclude={"regra_marca"})
-        produto, variante = _canonico(item.produto)
+        produto, variante = produto_canonico(item.produto)
         dados.update(produto=produto, quantidade=item.quantidade.replace(",", "."))
         if variante and not item.variante:
             dados["variante"] = variante
@@ -571,7 +568,10 @@ def criar_grafo(interpretar, consultar, historico=None):
             entrada["lote"] = {**lote, "ofertas": lote["ofertas"] + ofertas}
             resultado = comparar_cesta(**entrada)
         faltantes = resultado["sem_oferta"]
-        if faltantes and historico and estado.get("usar_historico"):
+        consultar_historico = historico and 1 not in resultado["planos"] and (
+            estado.get("usar_historico") or not faltantes
+        )
+        if consultar_historico:
             try:
                 anterior = historico(cesta.cidade)
             except (RuntimeError, OSError) as erro:
@@ -581,11 +581,12 @@ def criar_grafo(interpretar, consultar, historico=None):
             else:
                 brutas = anterior.get("observacoes_brutas", [])
                 observacoes.extend(brutas)
-                recuperadas = ofertas_por_embalagem(faltantes, brutas)
-                categorias = {chave_texto(item["produto"]) for item in faltantes}
+                itens_historicos = entrada["itens"]
+                recuperadas = ofertas_por_embalagem(itens_historicos, brutas)
+                categorias = {chave_identidade(item["produto"]) for item in itens_historicos}
                 catalogadas = [
                     oferta for oferta in anterior["ofertas"]
-                    if chave_texto(oferta["produto"]) in categorias
+                    if chave_identidade(produto_canonico(oferta["produto"])[0]) in categorias
                 ]
                 entrada["lote"] = {
                     **entrada["lote"],

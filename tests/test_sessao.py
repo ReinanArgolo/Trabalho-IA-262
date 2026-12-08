@@ -13,6 +13,37 @@ from segunda_parada.sessao import Alteracao, Cesta, criar_grafo
 class SessaoTest(unittest.IsolatedAsyncioTestCase):
     """Confere as transições que preservam a cesta e não disparam coleta."""
 
+    async def test_historico_recupera_filial_para_cesta_ja_coberta_por_item(self):
+        """Usa o mesmo histórico no chat e na prévia, sem substituir ofertas atuais."""
+        leite = {"cidade": "Itabuna", "filial": "Mercado A", "filial_id": 1,
+                 "produto": "leite", "quantidade": "1", "unidade": "L", "preco_centavos": 599}
+        arroz = {**leite, "filial": "Mercado B", "filial_id": 2,
+                 "produto": "arroz", "unidade": "kg", "preco_centavos": 650}
+        lote = {**lote_simulado("Itabuna"), "tipo": "real", "ofertas": [leite, arroz]}
+        historico = Mock(return_value={"ofertas": [
+            {**arroz, "filial": "Mercado A", "filial_id": 1,
+             "preco_centavos": 700, "source_type": "historical"},
+            {**leite, "preco_centavos": 199, "source_type": "historical"},
+        ]})
+        fila = Mock()
+        fila.solicitar.return_value = []
+        interpretar = Mock(return_value=Alteracao(acao="comparar"))
+        app = criar_api(Mock(return_value=lote), interpretar, fila, historico=historico)
+        cesta = {"cidade": "Itabuna", "limite_filiais": 1, "itens": [
+            {"produto": "leite", "quantidade": "2", "unidade": "L"},
+            {"produto": "arroz", "quantidade": "1", "unidade": "kg"},
+        ]}
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://teste") as c:
+            previa = await c.post("/api/comparar?atualizar=false", json=cesta)
+            fila.solicitar.assert_not_called()
+            chat = await c.post("/api/chat", json={"cesta": cesta, "mensagem": "Pode comparar?"})
+        for resposta in (previa, chat):
+            dados = resposta.json()["resultado"]
+            self.assertEqual(dados["historico_status"], "consultado")
+            self.assertEqual(dados["situacao_cobertura"], "completa")
+            self.assertEqual(dados["planos"]["1"]["total_centavos"], 1898)
+            self.assertEqual(dados["planos"]["1"]["compras"][1]["source_type"], "historical")
+
     async def test_historico_e_parcial_sem_trocar_marca_por_conta_propria(self):
         """Mantém leite por R$ 11,98 e oferece histórico sem trocar Nescau automaticamente."""
         leite = {"cidade": "Itabuna", "filial": "Mercado A", "filial_id": 1,
