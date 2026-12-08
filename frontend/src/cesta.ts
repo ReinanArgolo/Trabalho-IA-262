@@ -20,6 +20,7 @@ export interface Cesta {
 	limite: 1 | 2;
 	deslocamento: string;
 	orcamento: string;
+	demonstracao?: boolean;
 }
 
 export interface LinhaCompra {

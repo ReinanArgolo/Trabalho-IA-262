@@ -15,6 +15,9 @@ from segunda_parada.kmeans import agrupar_perfis_filiais, extrair_perfis_filiais
 _PRECO_EM_CONVERSA = re.compile(
     r"R\s*\$|\d+[,.]\d{2}|\b\d+\s*(?:reais|centavos)\b", re.IGNORECASE,
 )
+_DESLOCAMENTO_EXPLICITO = re.compile(
+    r"considere r\$\s*(\d{1,4}(?:[,.]\d{1,2})?) de deslocamento",
+)
 
 Cidade = Literal["Ilhéus", "Itabuna"]
 Unidade = Literal["g", "kg", "mL", "L", "un", "pct"]
@@ -125,6 +128,17 @@ class EstadoTurno(TypedDict, total=False):
     resultado: dict | None
     ajustes: list[dict]
     origem_cidade: str
+
+
+def interpretar_deslocamento_explicito(entrada: str) -> int | None:
+    """Devolve centavos quando a mensagem contém apenas uma taxa no roteiro.
+
+    Aceita vírgula ou ponto decimal e preserva zero. Retorna None quando
+    há outra instrução na mensagem ou a taxa não segue o formato esperado.
+    """
+    texto = normalizar(" ".join(entrada.split())).rstrip(".!?")
+    valor = _DESLOCAMENTO_EXPLICITO.fullmatch(texto)
+    return int(Decimal(valor[1].replace(",", ".")) * 100) if valor else None
 
 
 def _destino_no_texto(entrada, alteracao):

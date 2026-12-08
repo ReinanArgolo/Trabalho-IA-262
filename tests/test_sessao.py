@@ -13,6 +13,34 @@ from segunda_parada.sessao import Alteracao, Cesta, criar_grafo
 class SessaoTest(unittest.IsolatedAsyncioTestCase):
     """Confere as transições que preservam a cesta e não disparam coleta."""
 
+    async def test_exemplo_isola_precos_e_recalcula_deslocamento_sem_rede(self):
+        """Confira os três custos, sem tocar em cotações reais, Gemini ou coleta."""
+        fonte_real = Mock()
+        interpretar = Mock()
+        atualizacoes = Mock()
+        app = criar_api(fonte_real, interpretar, atualizacoes)
+        cesta = {"cidade": "Itabuna", "taxa_centavos": 0, "itens": [
+            {"produto": "leite", "quantidade": "2", "unidade": "L"},
+            {"produto": "feijão", "quantidade": "1", "unidade": "kg"},
+            {"produto": "macarrão", "quantidade": "500", "unidade": "g"},
+            {"produto": "peito de frango", "variante": "filé congelado",
+             "quantidade": "1", "unidade": "kg"},
+        ]}
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://teste") as c:
+            turno = (await c.post("/api/comparar?simulado=true", json=cesta)).json()
+            self.assertEqual(turno["resultado"]["planos"]["1"]["total_centavos"], 4800)
+            self.assertEqual(turno["resultado"]["planos"]["2"]["total_centavos"], 4500)
+            for reais, total in ((3, 4800), (7, 5200)):
+                turno = (await c.post("/api/chat?simulado=true", json={
+                    "cesta": turno["cesta"], "mensagem": f"Considere R$ {reais} de deslocamento.",
+                })).json()
+                self.assertEqual(turno["resultado"]["origem"]["tipo"], "simulado")
+                self.assertEqual(turno["resultado"]["planos"]["2"]["total_centavos"], total)
+                self.assertNotIn("atualizacoes", turno)
+        fonte_real.assert_not_called()
+        interpretar.assert_not_called()
+        atualizacoes.solicitar.assert_not_called()
+
     def test_cidade_explicita_na_lista_prevalece_sobre_o_modelo(self):
         """Extrai o destino da compra sem depender da cidade sugerida pelo provedor."""
         cesta = Cesta(cidade="Ilhéus")
