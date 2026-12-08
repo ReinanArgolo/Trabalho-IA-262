@@ -43,7 +43,7 @@ def _medida(registro):
     return int(valor), unidade
 
 
-def _opcoes(item, ofertas):
+def _opcoes(item, ofertas, *, priorizar_principal=True):
     pedido, unidade = _medida(item)
     opcoes = []
     for oferta in ofertas:
@@ -73,7 +73,8 @@ def _opcoes(item, ofertas):
                        "comprado": tamanho * pacotes, "unidade_base": base,
                        "unidade_solicitada": unidade,
                        "subtotal_centavos": pacotes * preco})
-    return opcoes
+    principais = [opcao for opcao in opcoes if opcao.get("source_type") != "historical"]
+    return principais if priorizar_principal and principais else opcoes
 
 
 def comparar_cesta(itens, lote, cidade, taxa_centavos=None, limite_filiais=2):
@@ -182,6 +183,56 @@ def comparar_cesta(itens, lote, cidade, taxa_centavos=None, limite_filiais=2):
             "outras_marcas": outras_marcas,
             "sem_oferta": [item for item, opcoes in zip(itens, escolhas) if not opcoes],
             "taxa_de_empate_centavos": empate}
+
+
+def comparar_parcial(itens: list[dict], ofertas: list[dict], cidade: str) -> dict | None:
+    """Ordena filiais por cobertura e custo confirmado, sem somar itens pendentes.
+
+    Usa as mesmas conversões do plano completo. Na primeira filial, sugere
+    um substituto por item pendente, da mesma categoria e com medida compatível.
+    Devolve None quando nenhuma filial tem um preço utilizável.
+    """
+    locais = [oferta for oferta in ofertas if oferta["cidade"] == cidade]
+    por_filial = {}
+    for indice, item in enumerate(itens):
+        for compra in _opcoes(item, locais):
+            filial = por_filial.setdefault(_identidade(compra), {})
+            anterior = filial.get(indice)
+            if anterior is None or compra["subtotal_centavos"] < anterior["subtotal_centavos"]:
+                filial[indice] = compra
+    if not por_filial:
+        return None
+    ranking = []
+    for identidade, compras in por_filial.items():
+        primeira = next(iter(compras.values()))
+        ranking.append({
+            "identidade": identidade, "filial": primeira["filial"],
+            "endereco": primeira.get("endereco"), "cobertos": len(compras),
+            "subtotal_centavos": sum(compra["subtotal_centavos"] for compra in compras.values()),
+        })
+    ranking.sort(key=lambda filial: (-filial["cobertos"], filial["subtotal_centavos"],
+                                   filial["filial"], filial["identidade"]))
+    identidade = ranking[0]["identidade"]
+    compras = por_filial[identidade]
+    mercado = [oferta for oferta in locais if _identidade(oferta) == identidade]
+    substituicoes = []
+    for indice, item in enumerate(itens):
+        if indice in compras or not (item.get("marca") or item.get("gtin")):
+            continue
+        livre = {**item, "marca": None, "gtin": None, "aceita_troca": False}
+        alternativas = _opcoes(livre, mercado, priorizar_principal=False)
+        mais_barata = min(
+            (opcao for opcao in alternativas if opcao.get("marca")),
+            key=lambda opcao: opcao["subtotal_centavos"], default=None,
+        )
+        if mais_barata:
+            substituicoes.append({"indice": indice, "compra": mais_barata})
+    return {
+        "ranking": [{k: v for k, v in filial.items() if k != "identidade"}
+                    for filial in ranking[:5]],
+        "compras": [{"indice": indice, "compra": compra} for indice, compra in compras.items()],
+        "substituicoes": substituicoes,
+    }
 
 
 def ajustar_orcamento(itens, lote, cidade, orcamento_centavos, taxa_centavos=None,

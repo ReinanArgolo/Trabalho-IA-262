@@ -651,6 +651,19 @@
 	margin: 0.3rem 0 0;
 	line-height: 1.45;
 }
+
+.acoesResultado {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+	margin-top: 0.75rem;
+}
+
+.comparacaoAnterior {
+	color: var(--secundario);
+	font-size: 0.86rem;
+	margin: 0;
+}
 .enderecoLoja {
 	color: var(--secundario);
 	font-size: 0.9rem;

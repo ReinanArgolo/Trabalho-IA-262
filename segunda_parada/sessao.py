@@ -1,5 +1,6 @@
 """Mantém a cesta entre turnos e orquestra interpretação, validação e cálculo."""
 
+import logging
 import re
 from decimal import Decimal
 from typing import Annotated, Literal, TypedDict
@@ -7,11 +8,12 @@ from typing import Annotated, Literal, TypedDict
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, ConfigDict, Field
 
-from segunda_parada.cesta import ajustar_orcamento, chave_texto, comparar_cesta
+from segunda_parada.cesta import ajustar_orcamento, chave_texto, comparar_cesta, comparar_parcial
 from segunda_parada.coletor import normalizar
 from segunda_parada.encontrados import encontrar_precos, ofertas_por_embalagem, termo_busca
 from segunda_parada.kmeans import agrupar_perfis_filiais, extrair_perfis_filiais
 
+_LOG = logging.getLogger(__name__)
 _PRECO_EM_CONVERSA = re.compile(
     r"R\s*\$|\d+[,.]\d{2}|\b\d+\s*(?:reais|centavos)\b", re.IGNORECASE,
 )
@@ -42,6 +44,8 @@ _PEDIDO_COMPRA = re.compile(
 )
 _ALIASES = {
     "cafe": ("café", None),
+    "achocolatado em po": ("achocolatado", "em pó"),
+    "achocolatado em pó": ("achocolatado", "em pó"),
     "leite integral uht": ("leite", "integral UHT"),
     "leite sem lactose": ("leite", "sem lactose"),
     "leite zero lactose": ("leite", "sem lactose"),
@@ -128,6 +132,7 @@ class EstadoTurno(TypedDict, total=False):
     resultado: dict | None
     ajustes: list[dict]
     origem_cidade: str
+    usar_historico: bool
 
 
 def interpretar_deslocamento_explicito(entrada: str) -> int | None:
@@ -182,6 +187,28 @@ def _variante_explicita(produto, variante, entrada):
     return variante
 
 
+def _recuperar_medida(produto, patch, entrada):
+    # Só usa medidas escritas junto ao produto reconhecido pelo Gemini.
+    nome = normalizar(produto)
+    nomes = {nome, *(alias for alias, (categoria, _) in _ALIASES.items()
+                     if normalizar(categoria) == nome)}
+    nomes_re = "|".join(map(re.escape, sorted(nomes, key=len, reverse=True)))
+    unidades = {"l": "L", "litro": "L", "litros": "L", "ml": "mL",
+                "kg": "kg", "g": "g", "pct": "pct", "un": "un"}
+    medidas = set(re.findall(
+        rf"(?<![\d,.])(\d{{1,6}}(?:[.,]\d{{1,3}})?)\s*({'|'.join(unidades)})"
+        rf"\s+(?:de\s+)?(?:{nomes_re})\b",
+        normalizar(entrada),
+    ))
+    if len(medidas) != 1:
+        return {}
+    quantidade, unidade = medidas.pop()
+    campos = {"quantidade": quantidade, "unidade": unidades[unidade]}
+    if any(campo in patch and patch[campo] != valor for campo, valor in campos.items()):
+        return {}
+    return {campo: valor for campo, valor in campos.items() if campo not in patch}
+
+
 def _atualizar(cesta, alteracao, entrada):
     if alteracao.acao == "conversar":
         return cesta, []
@@ -222,6 +249,12 @@ def _atualizar(cesta, alteracao, entrada):
         patch = edicao.model_dump(
             exclude_none=True, exclude_unset=True, exclude={"produto", "remover"},
         )
+        if "quantidade" not in patch or "unidade" not in patch:
+            recuperado = _recuperar_medida(produto, patch, entrada)
+            if recuperado:
+                patch.update(recuperado)
+                ajustes.append({"produto": produto, "motivo": "medida_explicita_no_turno",
+                                "campos": recuperado})
         explicita = _variante_explicita(produto, patch.get("variante") or variante, entrada)
         if explicita:
             patch["variante"] = explicita
@@ -334,9 +367,13 @@ def _linha_compra(compra):
     pedido = _medida_base(compra["solicitado"], compra["unidade_solicitada"])
     comprado = _medida_base(compra["comprado"], base)
     observacao = compra.get("observado_em")
-    referencia = (
-        f' Observação: {observacao} (registro {compra["registro_csv"]}).' if observacao else ""
-    )
+    rotulo = "Histórico" if compra.get("source_type") == "historical" else "Observação"
+    registro = compra.get("registro_csv")
+    referencia = f" {rotulo}: {observacao}" if observacao else ""
+    if registro is not None and observacao:
+        referencia += f" (registro {registro})"
+    if referencia:
+        referencia += "."
     nome = compra.get("descricao") or f'{compra["produto"]} ({compra.get("marca") or "sem marca"})'
     quantidade = (comprado if compra.get("formato_venda") == "kg"
                   else f'{compra["embalagens"]} × {compra["quantidade"]} {compra["unidade"]}')
@@ -381,6 +418,11 @@ def _texto(resultado):
             linhas.append("Há preços por item, mas não há plano completo no limite de filiais.")
         else:
             linhas.append("Não há plano completo com as condições informadas.")
+        if parcial := resultado.get("parcial"):
+            lider = parcial["ranking"][0]
+            subtotal = _reais(lider["subtotal_centavos"])
+            linhas.append(f'Subtotal parcial em {lider["filial"]}: {subtotal} '
+                          f'({lider["cobertos"]} de {len(resultado["itens"])} itens).')
         if resultado["sem_oferta"]:
             termos_encontrados = {item["termo"] for item in precos_encontrados}
             faltantes = [termo_busca(item) for item in resultado["sem_oferta"]
@@ -451,7 +493,7 @@ def _texto_ajuste(ajuste):
     return ["Sem cobertura suficiente para verificar o orçamento."]
 
 
-def criar_grafo(interpretar, consultar):
+def criar_grafo(interpretar, consultar, historico=None):
     """Compila o LangGraph com funções injetadas de interpretação e de preços.
 
     O chamador passa a cesta atual a cada invocação e guarda a cesta devolvida.
@@ -459,6 +501,9 @@ def criar_grafo(interpretar, consultar):
     prevalece sobre a inferência do modelo; uma resposta apenas com a cidade
     também funciona em caso de indisponibilidade do provedor.
     Entrada ausente compara a cesta preenchida diretamente.
+    Quando usar_historico é verdadeiro e faltam itens, historico recebe a
+    cidade e devolve preços de lotes anteriores. Falhas nesse complemento
+    preservam a comparação com a fonte principal.
     """
     def interpretar_turno(estado):
         entrada = estado.get("entrada")
@@ -525,10 +570,37 @@ def criar_grafo(interpretar, consultar):
         if ofertas:
             entrada["lote"] = {**lote, "ofertas": lote["ofertas"] + ofertas}
             resultado = comparar_cesta(**entrada)
+        faltantes = resultado["sem_oferta"]
+        if faltantes and historico and estado.get("usar_historico"):
+            try:
+                anterior = historico(cesta.cidade)
+            except (RuntimeError, OSError) as erro:
+                _LOG.warning("historico_indisponivel cidade=%s erro=%s",
+                             cesta.cidade, type(erro).__name__)
+                resultado["historico_status"] = "indisponivel"
+            else:
+                brutas = anterior.get("observacoes_brutas", [])
+                observacoes.extend(brutas)
+                recuperadas = ofertas_por_embalagem(faltantes, brutas)
+                categorias = {chave_texto(item["produto"]) for item in faltantes}
+                catalogadas = [
+                    oferta for oferta in anterior["ofertas"]
+                    if chave_texto(oferta["produto"]) in categorias
+                ]
+                entrada["lote"] = {
+                    **entrada["lote"],
+                    "ofertas": entrada["lote"]["ofertas"] + catalogadas + recuperadas,
+                }
+                resultado = comparar_cesta(**entrada)
+                resultado["historico_status"] = "consultado"
         resultado["precos_encontrados"] = encontrar_precos(resultado["sem_oferta"], observacoes)
         resultado["sem_oferta"] = [
             {**item, "termo_busca": termo_busca(item)} for item in resultado["sem_oferta"]
         ]
+        if not resultado["planos"]:
+            resultado["parcial"] = comparar_parcial(
+                entrada["itens"], entrada["lote"]["ofertas"], cesta.cidade,
+            )
         resultado["origem"].update(
             observacoes_sem_catalogo=lote.get("observacoes_sem_catalogo", 0),
             lote_solicitado=lote.get("lote_solicitado"),

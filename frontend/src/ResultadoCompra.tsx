@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { type Plano, reais, resumirPlanos, type Resultado } from "./cesta";
+import { type LinhaCompra, type Plano, reais, resumirPlanos, type Resultado } from "./cesta";
 import estilos from "./App.module.css";
 
 const normalizarTermo = (termo: string) => termo.trim().replace(/\s+/g, " ")
@@ -9,12 +9,34 @@ const statusConcluidos = new Set([
 	"coletado", "encontrado", "ok", "sem_resultados", "sem_observacoes_validas",
 ]);
 
-function SemPlano({ resultado, historico }: { resultado: Resultado; historico: boolean }) {
+type AcoesResultado = {
+	aoRevisar?: () => void;
+	aoCompararConfirmados?: () => void;
+	aoSubstituir?: () => void;
+	aoManter?: () => void;
+};
+
+const formatoData = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Bahia" });
+
+function formatoFonte(linha: LinhaCompra, tipo: Resultado["tipo"]) {
+	if (tipo === "simulado") return "Dado fictício · Ver lote";
+	const data = linha.data ? new Date(linha.data) : null;
+	if (!data || Number.isNaN(data.getTime())) return "Fonte, data e lote";
+	const dia = formatoData.format(data);
+	if (linha.historico) return `Histórico de ${dia} · Ver lote`;
+	return formatoData.format(new Date()) === dia ? "Coletado hoje · Ver lote" : `Coletado em ${dia} · Ver lote`;
+}
+
+function SemPlano({ resultado, historico, aoRevisar, aoCompararConfirmados, aoSubstituir, aoManter }: {
+	resultado: Resultado;
+	historico: boolean;
+} & AcoesResultado) {
 	const buscas = new Map(resultado.atualizacoes?.map((busca) =>
 		[normalizarTermo(busca.termo), busca],
 	));
 	const falhas: string[] = [];
 	const verificacao: string[] = [];
+	const emColeta: string[] = [];
 	const pendentes: string[] = [];
 	const semPreco: string[] = [];
 	const semUnidade: string[] = [];
@@ -24,15 +46,20 @@ function SemPlano({ resultado, historico }: { resultado: Resultado; historico: b
 		const busca = buscas.get(termo);
 		if (busca?.motivo === "verificacao_portal") {
 			verificacao.push(item.pedido);
+		} else if (busca?.status === "pendente" || busca?.status === "em_coleta") {
+			emColeta.push(item.pedido);
 		} else if (!busca || statusConcluidos.has(busca.status)) {
 			(observacoes.has(termo) ? semUnidade : semPreco).push(item.pedido);
-		} else if (busca.status === "erro" || busca.status === "falhou") {
+		} else if (["erro", "falhou", "atualizacao_indisponivel"].includes(busca.status)) {
 			falhas.push(item.pedido);
 		} else {
 			pendentes.push(item.pedido);
 		}
 	}
 	const lista = new Intl.ListFormat("pt-BR");
+	const confirmados = resultado.confirmados ?? [];
+	const melhorParcial = resultado.parcial?.ranking[0];
+	const similares = resultado.parcial?.substituicoes ?? [];
 	const cotacoes = [...new Map(resultado.observacoesPorItem?.flatMap(({ ofertas }) =>
 		ofertas.filter(({ formato_venda }) => formato_venda !== "possivel_porcao").slice(0, 2)
 			.map((oferta) => [`${oferta.lote_id}-${oferta.registro_csv}`, oferta] as const),
@@ -44,7 +71,7 @@ function SemPlano({ resultado, historico }: { resultado: Resultado; historico: b
 		<div className={estilos.resultado}>
 		{historico && <p className={estilos.aviso}>Comparação anterior. A cesta ou as condições mudaram.</p>}
 		<header className={estilos.destaque}>
-			<h2>Não consegui comparar a cesta inteira em {resultado.cidade}</h2>
+			<h2>{confirmados.length > 0 ? "Encontrei preços para parte da cesta" : "Cesta sem cotação completa"} em {resultado.cidade}</h2>
 			{semPreco.length > 0 && (
 				<p>Não encontrei preço compatível para {lista.format(semPreco)}.</p>
 			)}
@@ -52,23 +79,82 @@ function SemPlano({ resultado, historico }: { resultado: Resultado; historico: b
 				<p>Encontrei cotações para {lista.format(semUnidade)}, mas não consegui calcular as quantidades pedidas com segurança.</p>
 			)}
 			{falhas.length > 0 && (
-				<p>A consulta de preços falhou para {lista.format(falhas)}. Tente novamente.</p>
+				<p>Não consegui atualizar o preço de {lista.format(falhas)}. Mantive os dados já consultados.</p>
 			)}
 			{verificacao.length > 0 && (
-				<p>O portal exigiu confirmação humana antes de concluir a busca para {lista.format(verificacao)}.</p>
+				<p>O portal pediu verificação humana para {lista.format(verificacao)}. A busca ficou pausada; isso não significa que o produto esteja em falta. Você pode tentar atualizar mais tarde.</p>
+			)}
+			{emColeta.length > 0 && (
+				<p role={historico ? undefined : "status"}>
+					{historico ? "A busca ainda estava em andamento para" : "Ainda estou buscando preços para"} {lista.format(emColeta)}.
+				</p>
 			)}
 			{pendentes.length > 0 && (
-				<p>A consulta não foi concluída para {lista.format(pendentes)}. Tente novamente.</p>
+				<p>A busca não terminou para {lista.format(pendentes)}. Você pode atualizar depois ou revisar a cesta.</p>
 			)}
 			{resultado.faltantes.length === 0 && (
 				<p>Encontrei preços para todos os itens, mas as lojas consultadas não cobrem a cesta no limite escolhido.</p>
 			)}
+			{resultado.outrasMarcas?.map(({ produto, marca_pedida, marcas_disponiveis }) => (
+				<p key={`${produto}-${marca_pedida}`}>
+					Há preço de {produto} para {lista.format(marcas_disponiveis)}. Mantive {marca_pedida}.
+					Se aceitar outra marca, diga isso no chat ou revise a cesta.
+				</p>
+			))}
+			{resultado.historicoStatus === "indisponivel" && (
+				<p>Não consegui consultar o histórico agora. Mantive os preços já confirmados.</p>
+			)}
+			{resultado.historicoStatus === "consultado" && resultado.faltantes.length > 0 && (
+				<p>Consultei também o histórico de {resultado.cidade}. Os itens pendentes continuam fora do subtotal.</p>
+			)}
+			{melhorParcial && (
+				<p><strong>Subtotal parcial: {reais(melhorParcial.subtotal_centavos)}</strong> em {melhorParcial.filial} ({melhorParcial.cobertos} {melhorParcial.cobertos === 1 ? "item" : "itens"}). Não é o total da cesta.</p>
+			)}
+			{similares.map(({ linha }) => (
+				<p key={linha.itemId}>
+					Similar em {linha.filial}: {linha.marca} · {reais(linha.subtotal)}
+					{linha.historico ? ` (${formatoFonte(linha, resultado.tipo).split(" · ")[0]})` : ""}.
+				</p>
+			))}
+			{aoRevisar && (
+				<div className={estilos.acoesResultado}>
+					<button type="button" className={estilos.secundario} onClick={aoRevisar}>Revisar cesta</button>
+					{confirmados.length > 0 && resultado.faltantes.length > 0 && aoCompararConfirmados && (
+						<button type="button" className={estilos.secundario} onClick={aoCompararConfirmados}>
+							Comparar só os itens encontrados
+						</button>
+					)}
+					{resultado.faltantes.length > 0 && aoSubstituir && (
+						<button type="button" className={estilos.secundario} onClick={aoSubstituir}>
+							Substituir por similar mais barato
+						</button>
+					)}
+					{resultado.faltantes.length > 0 && aoManter && (
+						<button type="button" className={estilos.secundario} onClick={aoManter}>
+							Manter na lista sem preço
+						</button>
+					)}
+				</div>
+			)}
 		</header>
-		{!!resultado.confirmados?.length && (
-			<section className={estilos.compras} aria-label="Preços confirmados por item">
+		{confirmados.length > 0 && (
+			<details open className={estilos.compras} aria-label="Preços confirmados por item">
+				<summary>Ver onde comprar</summary>
 				<h3>Preços confirmados por item</h3>
-				<ListaPlano linhas={resultado.confirmados} resultado={resultado} />
-			</section>
+				<ListaPlano linhas={confirmados} resultado={resultado} />
+				{(resultado.parcial?.ranking.length ?? 0) > 1 && (
+					<details>
+						<summary>Ver outros mercados</summary>
+						<ol aria-label="Classificação por quantidade de itens e subtotal">
+							{resultado.parcial?.ranking.slice(1).map(({ filial, endereco, cobertos, subtotal_centavos }) => (
+								<li key={`${filial}-${endereco}`}>
+									{filial}: {cobertos} {cobertos === 1 ? "item" : "itens"} · {reais(subtotal_centavos)}
+								</li>
+							))}
+						</ol>
+					</details>
+				)}
+			</details>
 		)}
 		{!!cotacoes.length && (
 			<section className={estilos.compras}>
@@ -82,7 +168,7 @@ function SemPlano({ resultado, historico }: { resultado: Resultado; historico: b
 								? "A descrição menciona kg, mas o portal não confirma que este é o preço por kg."
 								: "Sem confirmação suficiente para converter este valor na quantidade pedida."}</p>
 							<details className={estilos.proveniencia}>
-								<summary>Fonte, data e lote</summary>
+								<summary>{oferta.source_type === "historical" ? "Cotação histórica · Ver lote" : "Fonte, data e lote"}</summary>
 								<p>{oferta.fonte} · {oferta.observado_em} · {oferta.lote_id}, registro {oferta.registro_csv}.</p>
 							</details>
 						</li>
@@ -175,8 +261,10 @@ function ListaPlano({
 				{itens.map((linha) => (
 					<li className={estilos.itemCompraDetalhado} key={linha.itemId}>
 						<div>
-							<strong>{linha.produto}</strong>
-							{linha.marca && <p>{linha.marca}</p>}
+							<strong>
+								{linha.produto.charAt(0).toLocaleUpperCase("pt-BR") + linha.produto.slice(1)}
+								{linha.marca && ` · Marca ${linha.marca}`}
+							</strong>
 							<dl className={estilos.medidasCompra}>
 								<div><dt>Pedido</dt><dd>{linha.solicitado}</dd></div>
 								<div><dt>O que levar</dt><dd>{linha.formatoVenda === "kg"
@@ -186,7 +274,7 @@ function ListaPlano({
 								<div><dt>Subtotal do item</dt><dd>{reais(linha.subtotal)}</dd></div>
 							</dl>
 							<details className={estilos.proveniencia}>
-								<summary>Fonte, data e lote</summary>
+								<summary>{formatoFonte(linha, resultado.tipo)}</summary>
 								<p>Fonte: {linha.fonte}. Coleta: {linha.data}. Lote: {linha.lote}.
 									{linha.registro !== undefined && ` Registro: ${linha.registro}.`}</p>
 							</details>
@@ -243,10 +331,11 @@ function Ajuste({ resultado }: { resultado: Resultado }) {
 export function ResultadoCompra({
 	resultado,
 	historico,
+	...acoes
 }: {
 	resultado: Resultado;
 	historico: boolean;
-}) {
+} & AcoesResultado) {
 	const tituloCompra = useId();
 	const planos = resultado.planos;
 	const ajustado = resultado.ajuste?.status === "dentro_do_orcamento" && resultado.ajuste.plano?.trocas.length
@@ -260,7 +349,7 @@ export function ResultadoCompra({
 	const [lojas, selecionar] = useState(padrao?.lojas);
 	const selecionado = planos.find((plano) => plano.lojas === lojas) ?? padrao;
 	if (!planos.length && !recomendado) {
-		return <SemPlano resultado={resultado} historico={historico} />;
+		return <SemPlano resultado={resultado} historico={historico} {...acoes} />;
 	}
 
 	return (
@@ -277,6 +366,12 @@ export function ResultadoCompra({
 					<h2>{condicional ? "Onde comprar se o deslocamento couber no orçamento" : "Onde comprar com as trocas de marca"}</h2>
 				</header>
 			) : <Destaque resultado={resultado} />}
+			{(planos.some((plano) => plano.linhas.some((linha) => linha.historico))
+				|| recomendado?.linhas.some((linha) => linha.historico)) && (
+				<p className={estilos.aviso}>
+					A comparação usa cotações históricas. Confira a data de cada preço nos detalhes.
+				</p>
+			)}
 			<Ajuste resultado={resultado} />
 			<section className={estilos.compras} aria-labelledby={tituloCompra}>
 				<div className={estilos.tituloSecao}>

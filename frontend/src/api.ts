@@ -50,6 +50,7 @@ type CompraServidor = {
 	observado_em?: string;
 	lote_id?: string;
 	registro_csv?: number;
+	source_type?: "historical";
 };
 
 type PlanoServidor = {
@@ -60,6 +61,13 @@ type PlanoServidor = {
 };
 
 type ResultadoServidor = {
+	outras_marcas?: Resultado["outrasMarcas"];
+	historico_status?: string;
+	parcial?: {
+		ranking: NonNullable<Resultado["parcial"]>["ranking"];
+		compras: { indice: number; compra: CompraServidor }[];
+		substituicoes: { indice: number; compra: CompraServidor }[];
+	} | null;
 	ofertas_parciais?: { indice: number; compra: CompraServidor }[];
 	precos_encontrados?: Resultado["observacoesPorItem"];
 	perfis_filiais?: PerfilFilial[];
@@ -95,6 +103,7 @@ type ResultadoServidor = {
 };
 
 type Turno = {
+	id: string;
 	cesta: CestaServidor;
 	cesta_alterada: boolean;
 	resposta: string;
@@ -161,7 +170,7 @@ export function receberResultado(dados: ResultadoServidor, cesta: Cesta): Result
 			const item = cesta.itens[indice];
 			return {
 				itemId: item.id,
-				produto: compra.descricao ?? [compra.produto, compra.variante].filter(Boolean).join(" — "),
+				produto: [compra.produto, compra.variante].filter(Boolean).join(" "),
 				marca: compra.marca ?? "",
 				solicitado: `${item.quantidade} ${item.unidade === "pct"
 					? (Number(item.quantidade) === 1 ? "pacote" : "pacotes") : item.unidade}`,
@@ -178,6 +187,7 @@ export function receberResultado(dados: ResultadoServidor, cesta: Cesta): Result
 				data: compra.observado_em ?? dados.origem.data,
 				registro: compra.registro_csv,
 				lote: compra.lote_id ?? dados.origem.lote_id,
+				historico: compra.source_type === "historical",
 			};
 	};
 	const linhasCompra = (compras: CompraServidor[]) => compras.map(linhaCompra);
@@ -202,6 +212,18 @@ export function receberResultado(dados: ResultadoServidor, cesta: Cesta): Result
 		perfis: dados.perfis_filiais,
 		planos,
 		confirmados: dados.ofertas_parciais?.map(({ compra, indice }) => linhaCompra(compra, indice)),
+		outrasMarcas: dados.outras_marcas,
+		historicoStatus: dados.historico_status,
+		parcial: dados.parcial ? {
+			ranking: dados.parcial.ranking,
+			compras: dados.parcial.compras.map(({ compra, indice }) => linhaCompra(compra, indice)),
+			substituicoes: dados.parcial.substituicoes.map(({ compra, indice }) => ({
+				linha: linhaCompra(compra, indice),
+				produto: compra.produto,
+				variante: compra.variante,
+				marca: compra.marca ?? "",
+			})),
+		} : undefined,
 		observacoesPorItem: dados.precos_encontrados,
 		faltantes: dados.sem_oferta.map(({ produto, variante, marca, gtin, termo_busca, quantidade, unidade }) => {
 			const nome = [produto, variante, marca].filter(Boolean).join(" ");
@@ -237,10 +259,12 @@ export async function consultar(
 	mensagem?: string,
 	signal?: AbortSignal,
 	atualizar = true,
+	usarHistorico = false,
 ): Promise<Turno> {
 	const dados = serializar(cesta);
 	const parametros = new URLSearchParams();
 	if (!mensagem) parametros.set("atualizar", String(atualizar));
+	if (!mensagem && usarHistorico) parametros.set("usar_historico", "true");
 	if (cesta.demonstracao) parametros.set("simulado", "true");
 	const base = mensagem ? "/api/chat" : "/api/comparar";
 	const rota = parametros.size ? `${base}?${parametros}` : base;

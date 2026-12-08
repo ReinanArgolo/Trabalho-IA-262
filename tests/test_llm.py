@@ -39,6 +39,17 @@ class InterpretacaoLLMTest(unittest.TestCase):
         self.assertEqual(alteracao.acao, "conversar")
         self.assertEqual(abrir.call_count, 2)
 
+    def test_tempo_excedido_repete_sem_substituir_interpretacao(self):
+        """Repete um timeout transitório e mantém a resposta do provedor."""
+        dados = {"candidates": [{"content": {"parts": [{"text": '{"acao":"conversar"}'}]}}]}
+        resposta = io.BytesIO(json.dumps(dados).encode())
+        with (
+            patch("segunda_parada.llm.urlopen", side_effect=[TimeoutError(), resposta]) as abrir,
+            patch("segunda_parada.llm.sleep"),
+        ):
+            self.assertEqual(self.llm.interpretar_cesta("Olá", Cesta()).acao, "conversar")
+        self.assertEqual(abrir.call_count, 2)
+
     def _interpretar(self, interpretacao):
         resposta = io.BytesIO(json.dumps({
             "candidates": [{"content": {"parts": [{"text": json.dumps(interpretacao)}]}}],

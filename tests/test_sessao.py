@@ -1,7 +1,7 @@
 """Exercita o grafo e as rotas sem usar credenciais ou rede externa."""
 
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from httpx import ASGITransport, AsyncClient
 
@@ -13,32 +13,101 @@ from segunda_parada.sessao import Alteracao, Cesta, criar_grafo
 class SessaoTest(unittest.IsolatedAsyncioTestCase):
     """Confere as transições que preservam a cesta e não disparam coleta."""
 
-    async def test_exemplo_isola_precos_e_recalcula_deslocamento_sem_rede(self):
-        """Confira os três custos, sem tocar em cotações reais, Gemini ou coleta."""
-        fonte_real = Mock()
-        interpretar = Mock()
+    async def test_historico_e_parcial_sem_trocar_marca_por_conta_propria(self):
+        """Mantém leite por R$ 11,98 e oferece histórico sem trocar Nescau automaticamente."""
+        leite = {"cidade": "Itabuna", "filial": "Mercado A", "filial_id": 1,
+                 "produto": "leite", "variante": "sem lactose", "marca": "BH",
+                 "quantidade": "1", "unidade": "L", "preco_centavos": 599}
+        alternativa = {**leite, "produto": "achocolatado", "variante": "em pó", "marca": "Similar",
+                       "quantidade": "400", "unidade": "g", "preco_centavos": 700,
+                       "source_type": "historical", "observado_em": "2026-12-01T12:00:00-03:00"}
+        lote = {**lote_simulado("Itabuna"), "tipo": "real", "ofertas": [leite]}
+        registros = {"ofertas": [alternativa,
+                                 {**alternativa, "filial_id": 2, "preco_centavos": 400}]}
+        historico = Mock(return_value=registros)
         atualizacoes = Mock()
-        app = criar_api(fonte_real, interpretar, atualizacoes)
-        cesta = {"cidade": "Itabuna", "taxa_centavos": 0, "itens": [
+        app = criar_api(Mock(return_value=lote), Mock(), atualizacoes, historico=historico)
+        cesta = {"cidade": "Itabuna", "itens": [
+            {"produto": "leite", "variante": "sem lactose", "quantidade": "2", "unidade": "L"},
+            {"produto": "achocolatado", "variante": "em pó", "marca": "Nescau",
+             "quantidade": "1", "unidade": "pct"},
+        ]}
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://teste") as c:
+            resposta = await c.post("/api/comparar?usar_historico=true", json=cesta)
+            dados = resposta.json()["resultado"]
+            self.assertEqual(dados["historico_status"], "consultado")
+            self.assertEqual(dados["sem_oferta"][0]["marca"], "Nescau")
+            self.assertFalse(dados["planos"])
+            self.assertEqual(dados["parcial"]["ranking"][0]["subtotal_centavos"], 1198)
+            similar, = dados["parcial"]["substituicoes"]
+            self.assertEqual(similar["compra"]["preco_centavos"], 700)
+            self.assertEqual(similar["compra"]["source_type"], "historical")
+            registros["ofertas"].append({**alternativa, "marca": "Nescau"})
+            resposta = await c.post("/api/comparar?usar_historico=true", json=cesta)
+            plano = resposta.json()["resultado"]["planos"]["1"]
+            self.assertEqual(plano["total_centavos"], 1898)
+            self.assertEqual(plano["compras"][1]["marca"], "Nescau")
+        self.assertEqual(historico.call_count, 2)
+        atualizacoes.solicitar.assert_not_called()
+
+    def test_recupera_medida_explicita_omitida_pelo_gemini(self):
+        """Recupera somente a medida inequívoca, sem completar com suposições."""
+        interpretar = Mock(return_value=Alteracao(acao="atualizar", itens=[
+            {"produto": "peito de frango", "variante": "filé congelado"},
+        ]))
+        grafo = criar_grafo(interpretar, lote_simulado)
+        turno = grafo.invoke({"cesta": Cesta(cidade="Itabuna"),
+                              "entrada": "Quero 1 kg de filé de peito de frango congelado."})
+        self.assertIsNone(turno["pendencia"])
+        self.assertEqual(turno["cesta"].itens[0].quantidade, "1")
+        self.assertIn("medida_explicita_no_turno", [ajuste["motivo"] for ajuste in turno["ajustes"]])
+        turno = grafo.invoke({"cesta": Cesta(cidade="Itabuna"),
+                              "entrada": "Quero 1 kg ou 2 kg de filé de peito de frango congelado."})
+        self.assertIn("peito de frango", turno["resposta"])
+
+    async def test_exemplo_interpreta_mensagens_sem_acessar_precos_reais(self):
+        """Despacha cada texto ao Gemini e compara apenas com a base fictícia."""
+        fonte_real = Mock()
+        atualizacoes = Mock()
+        app = criar_api(fonte_real, atualizacoes=atualizacoes)
+        itens = [
             {"produto": "leite", "quantidade": "2", "unidade": "L"},
             {"produto": "feijão", "quantidade": "1", "unidade": "kg"},
             {"produto": "macarrão", "quantidade": "500", "unidade": "g"},
             {"produto": "peito de frango", "variante": "filé congelado",
              "quantidade": "1", "unidade": "kg"},
-        ]}
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://teste") as c:
-            turno = (await c.post("/api/comparar?simulado=true", json=cesta)).json()
-            self.assertEqual(turno["resultado"]["planos"]["1"]["total_centavos"], 4800)
-            self.assertEqual(turno["resultado"]["planos"]["2"]["total_centavos"], 4500)
-            for reais, total in ((3, 4800), (7, 5200)):
-                turno = (await c.post("/api/chat?simulado=true", json={
-                    "cesta": turno["cesta"], "mensagem": f"Considere R$ {reais} de deslocamento.",
-                })).json()
-                self.assertEqual(turno["resultado"]["origem"]["tipo"], "simulado")
-                self.assertEqual(turno["resultado"]["planos"]["2"]["total_centavos"], total)
-                self.assertNotIn("atualizacoes", turno)
+        ]
+        pedido = ("Quero 2 L de leite, 1 kg de feijão, 500 g de macarrão e "
+                  "1 kg de filé de peito de frango congelado em Itabuna.")
+        passos = [(pedido, None, None)] + [
+            (f"Considere R$ {reais} de deslocamento.", reais * 100, total)
+            for reais, total in ((0, 4500), (3, 4800), (7, 5200))
+        ]
+        alteracoes = [
+            Alteracao(acao="atualizar", cidade="Itabuna", itens=itens),
+            *(Alteracao(acao="atualizar", taxa_centavos=taxa) for _, taxa, _ in passos[1:]),
+        ]
+        with patch("segunda_parada.api.Gemini") as modelo:
+            interpretar = modelo.return_value.interpretar_cesta
+            interpretar.side_effect = alteracoes
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://teste") as c:
+                cesta = {}
+                for mensagem, taxa, total in passos:
+                    resposta = await c.post("/api/chat?simulado=true", json={
+                        "cesta": cesta, "mensagem": mensagem,
+                    })
+                    self.assertEqual(resposta.status_code, 200)
+                    turno = resposta.json()
+                    cesta = turno["cesta"]
+                    self.assertEqual(turno["resultado"]["origem"]["tipo"], "simulado")
+                    self.assertEqual(cesta["taxa_centavos"], taxa)
+                    self.assertEqual(turno["resultado"]["planos"]["1"]["total_centavos"], 4800)
+                    self.assertEqual(turno["resultado"]["planos"]["2"]["total_centavos"], total)
+                    self.assertNotIn("atualizacoes", turno)
+                await c.post("/api/comparar?simulado=true", json=cesta)
+            self.assertEqual([chamada.args[0] for chamada in interpretar.call_args_list],
+                             [mensagem for mensagem, _, _ in passos])
         fonte_real.assert_not_called()
-        interpretar.assert_not_called()
         atualizacoes.solicitar.assert_not_called()
 
     def test_cidade_explicita_na_lista_prevalece_sobre_o_modelo(self):

@@ -34,6 +34,19 @@ _SQL = """
           AND m.nome = %(cidade)s AND l.id NOT IN (SELECT id FROM lote_elegivel)
         GROUP BY l.id
     )
+"""
+_SQL_HISTORICO = """
+    WITH lotes AS (
+        SELECT l.id, l.fonte, max(o.coletado_em) AS data_lote, false AS base
+        FROM segunda_parada.lote_coleta l
+        JOIN segunda_parada.observacao_preco o ON o.lote_id = l.id
+        JOIN segunda_parada.municipio m ON m.codigo_ibge = o.municipio_ibge
+        WHERE m.nome = %(cidade)s AND l.tipo_dado = 'real'
+          AND o.coletado_em >= CURRENT_TIMESTAMP - make_interval(days => %(dias)s)
+        GROUP BY l.id
+    )
+"""
+_SQL_REGISTROS = """
     SELECT l.id AS lote_id, l.fonte, l.data_lote, l.base, m.nome AS cidade,
            f.id AS filial_id, f.nome AS filial, f.endereco,
            p.categoria AS produto, p.marca, p.variante, p.gtin,
@@ -47,8 +60,8 @@ _SQL = """
     JOIN segunda_parada.municipio m ON m.codigo_ibge = o.municipio_ibge
     JOIN segunda_parada.filial f ON f.id = o.filial_id
     LEFT JOIN segunda_parada.produto_embalagem p ON p.id = o.produto_embalagem_id
-    WHERE m.nome = %(cidade)s
-    ORDER BY o.coletado_em DESC, o.registro_csv DESC
+    WHERE m.nome = %(cidade)s {filtro}
+    ORDER BY o.coletado_em DESC, o.registro_csv DESC, l.id DESC
 """
 
 
@@ -62,13 +75,16 @@ def lote_simulado(cidade: str) -> dict:
     return lote
 
 
-def lote_neon(cidade: str, *, incluir_atualizacoes: bool = False) -> dict:
+def lote_neon(cidade: str, *, incluir_atualizacoes: bool = False,
+              dias_historico: int | None = None) -> dict:
     """Consulta um lote real da cidade e, opcionalmente, atualizações recentes.
 
     DATABASE_URL configura a conexão e LOTE_PRECOS limita a seleção, se
     informado. Sem lote explícito, usa o mais recente pela data de coleta.
     Com incluir_atualizacoes, complementa o lote-base com buscas do chat das
     últimas seis horas e mantém a observação mais recente por filial e embalagem.
+    Com dias_historico, lê observações na janela da cidade, independente do lote
+    base, e marca cada observação como histórica.
     Levanta RuntimeError se a conexão estiver ausente ou não puder ser usada.
     """
     url = os.environ.get("DATABASE_URL", "").strip()
@@ -79,9 +95,17 @@ def lote_neon(cidade: str, *, incluir_atualizacoes: bool = False) -> dict:
         with psycopg.connect(url, connect_timeout=10, row_factory=dict_row) as conexao:
             conexao.read_only = True
             with conexao.cursor() as cursor:
-                cursor.execute(_SQL, {
+                parametros = {
                     "cidade": cidade, "lote_id": lote_id, "incluir_atualizacoes": incluir_atualizacoes,
-                })
+                }
+                if dias_historico is None:
+                    sql = _SQL + _SQL_REGISTROS.format(filtro="")
+                else:
+                    parametros["dias"] = dias_historico
+                    sql = _SQL_HISTORICO + _SQL_REGISTROS.format(
+                        filtro="AND o.coletado_em >= CURRENT_TIMESTAMP - make_interval(days => %(dias)s)",
+                    )
+                cursor.execute(sql, parametros)
                 linhas = cursor.fetchall()
     except psycopg.Error as erro:
         codigo = erro.sqlstate or type(erro).__name__
@@ -115,6 +139,8 @@ def lote_neon(cidade: str, *, incluir_atualizacoes: bool = False) -> dict:
                     referencia_venda=linha["referencia_venda_exibida"],
                     observado_em=linha["observado_em"].isoformat(),
                 )
+                if dias_historico is not None:
+                    observacao["source_type"] = "historical"
                 lote["observacoes_brutas"].append(observacao)
             continue
         chave = linha["filial_id"], produto_id
@@ -130,6 +156,8 @@ def lote_neon(cidade: str, *, incluir_atualizacoes: bool = False) -> dict:
         linha["unidade"] = _UNIDADES.get(linha["unidade"], linha["unidade"])
         linha["quantidade"] = str(linha["quantidade"])
         linha["observado_em"] = linha["observado_em"].isoformat()
+        if dias_historico is not None:
+            linha["source_type"] = "historical"
         lote["ofertas"].append(linha)
     lote["lotes_atualizados"] = sorted(atualizados)
     return lote

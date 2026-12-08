@@ -142,18 +142,22 @@ class AtualizacaoTest(unittest.IsolatedAsyncioTestCase):
 
     def test_verificacao_do_portal_interrompe_as_alternativas(self):
         """Mantém a causa da falha e não tenta contornar a verificação."""
-        item = {"produto": "presunto", "unidade": "g", "quantidade": "250"}
+        item = {"produto": "achocolatado", "variante": "em pó", "marca": "Nescau",
+                "unidade": "un", "quantidade": "1"}
         erro = {"status": "erro", "motivo": "verificacao_portal"}
-        coletor = Mock(return_value={"presunto": erro})
-        fila = Atualizacoes(coletor)
+        coletor = Mock(return_value={"nescau": erro})
+        fila = Atualizacoes(coletor, cooldown_verificacao=60)
         busca, = fila.solicitar("Itabuna", [item])
         fila._fila.shutdown(wait=True)
-        coletor.assert_called_once_with("Itabuna", ["presunto"])
         self.assertEqual(fila.status(busca["id"])["motivo"], "verificacao_portal")
+        peso, = fila.solicitar("Itabuna", [{**item, "unidade": "g", "quantidade": "500"}])
+        self.assertIsNone(peso["id"])
+        self.assertEqual(peso["motivo"], "verificacao_portal")
         pausa, = fila.solicitar("Ilhéus", [{"produto": "café", "unidade": "pct",
                                            "quantidade": "1", "marca": "Melitta"}])
         self.assertIsNone(pausa["id"])
         self.assertEqual(pausa["motivo"], "verificacao_portal")
+        coletor.assert_called_once_with("Itabuna", ["nescau"])
 
     async def test_carne_por_peso_exige_unidade_de_venda_explicita(self):
         """Não contabiliza porção nem supõe que a descrição KG indique preço por kg."""

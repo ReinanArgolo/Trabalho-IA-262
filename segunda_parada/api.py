@@ -19,7 +19,7 @@ from segunda_parada.atualizacao import Atualizacoes
 from segunda_parada.coletor import agora
 from segunda_parada.llm import MODELO_PADRAO, Gemini
 from segunda_parada.precos import fonte_configurada, lote_neon, lote_simulado
-from segunda_parada.sessao import Alteracao, Cesta, criar_grafo, interpretar_deslocamento_explicito
+from segunda_parada.sessao import Cesta, criar_grafo
 
 _LOG = logging.getLogger("uvicorn.error")
 _FRONTEND = Path(__file__).resolve().parents[1] / "frontend" / "dist"
@@ -33,16 +33,21 @@ class Turno(BaseModel):
     mensagem: Annotated[str, Field(min_length=1, max_length=2000)]
 
 
-def criar_api(consultar=None, interpretar=None, atualizacoes=None) -> FastAPI:
+def criar_api(consultar=None, interpretar=None, atualizacoes=None, *, historico=None) -> FastAPI:
     """Cria as rotas de chat e comparação com as dependências do servidor.
 
-    Os argumentos opcionais injetam fonte, intérprete e fila de atualização.
+    Os argumentos opcionais injetam fonte, intérprete, fila e leitura histórica.
     Sem argumentos, carrega a configuração local sem sobrescrever o ambiente
     e habilita coleta somente em modo Neon com ATUALIZAR_PRECOS=1. Os turnos
-    que pedem simulação usam um grafo separado, sem disparar coleta.
+    que pedem simulação usam o mesmo intérprete, mas não disparam coleta.
     """
     load_dotenv(Path.cwd() / ".env", interpolate=False)
     fonte = consultar if consultar is not None else fonte_configurada()
+    if fonte is lote_neon and historico is None:
+        dias = int(os.environ.get("PRECO_HISTORICO_DIAS", "30"))
+        if dias < 1:
+            raise ValueError("PRECO_HISTORICO_DIAS precisa ser positivo.")
+        historico = partial(lote_neon, dias_historico=dias)
     if fonte is lote_neon and os.environ.get("ATUALIZAR_PRECOS") == "1":
         fonte = partial(lote_neon, incluir_atualizacoes=True)
         atualizacoes = atualizacoes or Atualizacoes(consultar=fonte)
@@ -54,13 +59,8 @@ def criar_api(consultar=None, interpretar=None, atualizacoes=None) -> FastAPI:
         llm = Gemini(os.environ.get("GEMINI_API_KEY", ""), modelo)
         return llm.interpretar_cesta(entrada, cesta)
 
-    def interpretar_demo(entrada, cesta):
-        if (taxa := interpretar_deslocamento_explicito(entrada)) is not None:
-            return Alteracao(acao="atualizar", taxa_centavos=taxa)
-        return interpretar_turno(entrada, cesta)
-
-    grafo = criar_grafo(interpretar_turno, fonte)
-    grafo_demo = criar_grafo(interpretar_demo, lote_simulado)
+    grafo = criar_grafo(interpretar_turno, fonte, historico)
+    grafo_demo = criar_grafo(interpretar_turno, lote_simulado)
     api = FastAPI(title="A Segunda Parada")
 
     @api.exception_handler(ValueError)
@@ -68,19 +68,18 @@ def criar_api(consultar=None, interpretar=None, atualizacoes=None) -> FastAPI:
         _LOG.warning("cesta_validacao_rejeitada tipo=%s", type(erro).__name__)
         return JSONResponse(status_code=422, content={"detail": "Alteração de cesta inválida."})
 
-    def executar(cesta, mensagem, atualizar=True, simulado=False):
+    def executar(cesta, mensagem, atualizar=True, simulado=False, usar_historico=False):
         identificador = uuid4().hex
         fonte_turno = lote_simulado if simulado else fonte
-        ajuste_local = simulado and mensagem and (
-            interpretar_deslocamento_explicito(mensagem) is not None
-        )
         evento = {"id": identificador, "horario": agora(), "entrada": mensagem,
-                  "antes": cesta.model_dump(), "deslocamento_por_roteiro": bool(ajuste_local),
-                  "modelo": modelo if mensagem and interpretar is None and not ajuste_local else None,
+                  "antes": cesta.model_dump(), "usar_historico": usar_historico and not simulado,
+                  "modelo": modelo if mensagem and interpretar is None else None,
                   "fonte": getattr(fonte_turno, "__name__", type(fonte_turno).__name__)}
         try:
             fluxo = grafo_demo if simulado else grafo
-            turno = fluxo.invoke({"cesta": cesta, "entrada": mensagem})
+            turno = fluxo.invoke({
+                "cesta": cesta, "entrada": mensagem, "usar_historico": usar_historico and not simulado,
+            })
         except (RuntimeError, ValueError, OSError) as erro:
             evento.update(erro=type(erro).__name__)
             _LOG.warning("cesta_turno %s", json.dumps(evento, ensure_ascii=False))
@@ -109,9 +108,12 @@ def criar_api(consultar=None, interpretar=None, atualizacoes=None) -> FastAPI:
         return await asyncio.to_thread(executar, turno.cesta, turno.mensagem, simulado=simulado)
 
     @api.post("/api/comparar")
-    async def comparar(cesta: Cesta, atualizar: bool = True, simulado: bool = False) -> dict:
-        """Compara a cesta sem Gemini; simulado também desativa a coleta."""
-        return await asyncio.to_thread(executar, cesta, None, atualizar, simulado)
+    async def comparar(cesta: Cesta, atualizar: bool = True, simulado: bool = False,
+                       usar_historico: bool = False) -> dict:
+        """Compara sem Gemini; a etapa histórica não agenda outra coleta."""
+        return await asyncio.to_thread(
+            executar, cesta, None, atualizar and not usar_historico, simulado, usar_historico,
+        )
 
     @api.get("/api/atualizacoes")
     async def andamento(ids: Annotated[str, Query(max_length=700)]) -> list[dict]:

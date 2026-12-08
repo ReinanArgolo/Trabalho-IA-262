@@ -66,9 +66,9 @@ comparação usam só o motor Python e funcionam sem chave Gemini. Depois de
 
 ### Demonstração da segunda parada
 
-Na tela inicial do aplicativo, clique em um dos três pedidos. Os preços são
-fictícios. O cartão já monta a cesta e publica a comparação no chat, sem
-depender do Gemini, do Neon ou do portal.
+Na tela inicial do aplicativo, clique em um dos três pedidos. Cada cartão
+envia o texto ao Google Gemini, que interpreta a lista e as condições. O
+motor calcula com preços fictícios, sem consultar o Neon ou o portal.
 
 | Pedido para digitar | Resultado esperado |
 |---|---|
@@ -77,11 +77,9 @@ depender do Gemini, do Neon ou do portal.
 | Quero 1 kg de feijão e 500 g de café em uma loja só, em Itabuna. | Mercado Beira Rio, R$ 28,00. Só aparece um plano de uma loja. |
 
 Para digitar cada pedido do zero nesse mesmo aplicativo, clique em **Digitar
-com preços fictícios** na tela inicial. As frases da tabela carregam a cesta
-do roteiro sem Gemini; outras mensagens livres ainda usam interpretação
-pelo Gemini. A comparação continua na base fictícia. Depois do primeiro
-pedido, você pode usar os botões de deslocamento ou digitar os três valores
-na mesma conversa.
+com preços fictícios** na tela inicial. O mesmo fluxo envia o pedido digitado
+ao Gemini. Depois do primeiro pedido, use os botões de deslocamento ou
+digite os três valores na mesma conversa: ambos passam pelo intérprete.
 Para voltar à fonte de preços configurada no servidor, clique em **Sair do
 exemplo**.
 
@@ -94,10 +92,9 @@ front-end, execute na raiz e abra
 ```
 
 A sessão é separada do servidor principal. Os preços são fictícios, sem Neon
-nem portal de preços. Use os cartões ou o modo **Digitar com preços fictícios**
-para repetir os pedidos da tabela sem Gemini. Para ensaiar mensagens livres,
-use a sessão conectada ao Gemini; para ensaiar o primeiro roteiro também sem
-esse acesso, há a opção `--offline`. O motor calcula os valores na hora.
+nem portal de preços. Para ensaiar o primeiro roteiro sem acesso ao Gemini,
+há a opção explícita `--offline`. O motor calcula os valores na hora nos dois
+modos.
 
 1. **Quero 2 L de leite, 1 kg de feijão, 500 g de macarrão e 1 kg de filé de peito de frango congelado em Itabuna.**
 2. **Considere R$ 0 de deslocamento.**
@@ -117,6 +114,15 @@ e o Vila Sul com feijão e frango (R$ 28). O motor soma os subtotais e inclui a
 taxa **uma vez** no plano que usa a segunda filial, então o empate ocorre em
 R$ 48 − R$ 45 = R$ 3. A fila da busca de custo uniforme escolhe o próximo
 estado pelo custo acumulado, e não pelo número de itens já atendidos.
+
+Se o portal pedir verificação humana, o coletor pausa novas buscas por
+`PORTAL_COOLDOWN_SEGUNDOS` (60 por padrão). Para itens ainda sem oferta, o
+chat consulta os últimos `PRECO_HISTORICO_DIAS` dias no Neon (30 por padrão).
+Cotações recuperadas incluem a data e são identificadas como históricas.
+Com uma cesta incompleta, o subtotal parcial prioriza a filial que cobre
+mais itens e desempata pelo custo. O chat separa os itens sem preço e permite
+comparar apenas o que foi encontrado, aceitar um similar com preço confirmado
+no mesmo mercado ou manter os itens pendentes. Nenhuma troca é automática.
 
 ## Usar preços reais no Neon
 
