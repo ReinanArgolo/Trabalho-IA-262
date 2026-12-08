@@ -22,43 +22,18 @@ const cidades: Cidade[] = ["Itabuna", "Ilhéus"];
 
 const taxasDemonstracao = ["0,00", "3,00", "7,00"] as const;
 
-const itensDemonstracao = [
-	{ nome: "leite", quantidade: "2", unidade: "L", variante: "integral UHT" },
-	{ nome: "feijão", quantidade: "1", unidade: "kg", variante: "carioca" },
-	{ nome: "macarrão", quantidade: "500", unidade: "g", variante: "espaguete" },
-	{ nome: "peito de frango", quantidade: "1", unidade: "kg", variante: "filé congelado" },
-] as const;
-
 const exemplosDeCompra = [
 	{
 		descricao: `Quero ${exemplo} em Itabuna.`,
 		rotulo: "Compare uma e duas lojas",
-		itens: itensDemonstracao,
-		limite: 2,
-		deslocamento: "",
-		orcamento: "",
 	},
 	{
 		descricao: "Quero 2 kg de arroz e 500 g de café em Itabuna. Tenho até R$ 31 e meu deslocamento custa R$ 0.",
 		rotulo: "Veja se cabe no orçamento",
-		itens: [
-			{ nome: "arroz", quantidade: "2", unidade: "kg" },
-			{ nome: "café", quantidade: "500", unidade: "g" },
-		],
-		limite: 2,
-		deslocamento: "0,00",
-		orcamento: "31,00",
 	},
 	{
 		descricao: "Quero 1 kg de feijão e 500 g de café em uma loja só, em Itabuna.",
 		rotulo: "Encontre uma única loja",
-		itens: [
-			{ nome: "feijão", quantidade: "1", unidade: "kg" },
-			{ nome: "café", quantidade: "500", unidade: "g" },
-		],
-		limite: 1,
-		deslocamento: "",
-		orcamento: "",
 	},
 ] as const;
 
@@ -324,7 +299,7 @@ function Condicoes({
 
 type ConteudoMensagem =
 	| {
-			papel: "pessoa" | "assistente" | "buscando";
+			papel: "pessoa" | "assistente";
 			texto: string;
 	  }
 	| {
@@ -333,14 +308,12 @@ type ConteudoMensagem =
 			versao: number;
 	  };
 type Mensagem = ConteudoMensagem & { id: number };
-
-function normalizarPedido(texto: string) {
-	return texto
-		.trim()
-		.toLocaleLowerCase("pt-BR")
-		.replace(/\s+/g, " ")
-		.replace(/[.!?]+$/, "");
-}
+type AcaoParcial = "comparar_encontrados" | "substituir_similar" | "manter_pendentes";
+const textosAcaoParcial: Record<AcaoParcial, string> = {
+	comparar_encontrados: "Comparar só os itens encontrados",
+	substituir_similar: "Substituir por similar mais barato",
+	manter_pendentes: "Manter na lista sem preço",
+};
 
 function buscaAtiva(busca: Atualizacao) {
 	return busca.status === "pendente" || busca.status === "em_coleta";
@@ -400,7 +373,6 @@ export function App() {
 
 	function alterar(patch: Partial<Cesta>) {
 		revisao.current++;
-		setConversa((atual) => atual.filter((item) => item.papel !== "buscando"));
 		setCesta((atual) => ({ ...atual, ...patch }));
 		setPendencia(null);
 		setVersao((atual) => atual + 1);
@@ -408,29 +380,51 @@ export function App() {
 		setConsultando(false);
 	}
 
-	function abrirExemplo(
-		caso: (typeof exemplosDeCompra)[number],
-		descricao: string = caso.descricao,
-	) {
-		const inicialDemo: Cesta = {
-			...inicial,
-			cidade: "Itabuna",
-			demonstracao: true,
-			limite: caso.limite,
-			deslocamento: caso.deslocamento,
-			orcamento: caso.orcamento,
-			itens: caso.itens.map((item) => ({
-				...item, id: proximoId.current++, marca: "", regraMarca: "livre",
-			})),
-		};
-		void comparar(undefined, { cesta: inicialDemo, descricao });
+	function abrirExemplo(descricao: string) {
+		if (consultando) return;
+		const cestaDemo = { ...inicial, demonstracao: true };
+		alterar(cestaDemo);
+		setMensagem("");
+		void comparar(descricao, cestaDemo);
 	}
 
 	function testarDeslocamento(taxa: string) {
-		void comparar(undefined, {
-			cesta: { ...cesta, deslocamento: taxa },
-			descricao: `Considere R$ ${taxa} de deslocamento.`,
-		});
+		void comparar(`Considere R$ ${taxa} de deslocamento.`);
+	}
+
+	function agirNaComparacao(acao: AcaoParcial, resultado: Resultado) {
+		if (consultando) return;
+		anexar({ papel: "pessoa", texto: textosAcaoParcial[acao] });
+		if (acao === "manter_pendentes") {
+			responder("Mantive os itens pendentes na sua lista. Eles não entram no subtotal parcial.");
+			return;
+		}
+		let itens: Item[];
+		if (acao === "comparar_encontrados") {
+			const ids = new Set(resultado.confirmados?.map((linha) => linha.itemId));
+			itens = cesta.itens.filter((item) => ids.has(item.id));
+			if (!itens.length || itens.length === cesta.itens.length) {
+				responder("Não há itens separados para recalcular nessa comparação.");
+				return;
+			}
+		} else {
+			const similares = resultado.parcial?.substituicoes ?? [];
+			if (!similares.length) {
+				responder("Não encontrei um similar com preço confirmado no mesmo mercado. Mantive a lista sem alterações.");
+				return;
+			}
+			const porId = new Map(similares.map((similar) => [similar.linha.itemId, similar]));
+			itens = cesta.itens.map((item) => {
+				const similar = porId.get(item.id);
+				return similar ? {
+					...item, nome: similar.produto, variante: similar.variante,
+					marca: similar.marca, regraMarca: "obrigatoria", gtin: undefined, termosBusca: undefined,
+				} : item;
+			});
+		}
+		const pedido = { ...cesta, itens };
+		alterar({ itens });
+		void comparar(undefined, pedido, true);
 	}
 
 	function sairDoExemplo() {
@@ -452,16 +446,6 @@ export function App() {
 		const texto = mensagem.trim();
 		if (!texto || consultando) return;
 		setMensagem("");
-		if (cesta.demonstracao) {
-			const pedido = normalizarPedido(texto);
-			const caso = exemplosDeCompra.find(
-				({ descricao }) => normalizarPedido(descricao) === pedido,
-			);
-			if (caso) {
-				abrirExemplo(caso, texto);
-				return;
-			}
-		}
 		void comparar(texto);
 	}
 
@@ -492,9 +476,11 @@ export function App() {
 			const estados = new Map(
 				(await consultarAtualizacoes(ids)).map((busca) => [busca.id, busca]),
 			);
-			buscas = buscas.map((busca) =>
-				buscaAtiva(busca) ? estados.get(busca.id) ?? { ...busca, status: "sem_status" } : busca,
-			);
+			buscas = buscas.map((busca) => {
+				if (!buscaAtiva(busca)) return busca;
+				const estado = estados.get(busca.id);
+				return estado ? { ...busca, ...estado } : { ...busca, status: "sem_status" };
+			});
 		}
 		if (requisicao !== revisao.current) return;
 		return buscas.map((busca) =>
@@ -502,9 +488,8 @@ export function App() {
 		);
 	}
 
-	async function comparar(texto?: string, guia?: { cesta: Cesta; descricao: string }) {
+	async function comparar(texto?: string, pedido = cesta, usarHistorico = false) {
 		if (consultando) return;
-		const pedido = guia?.cesta ?? cesta;
 		if (texto) anexar({ papel: "pessoa", texto });
 		if (!texto && pedido.itens.length === 0) {
 			responder(
@@ -527,41 +512,52 @@ export function App() {
 		setFalha(false);
 		setConsultando(true);
 		try {
-			const turno = await consultar(pedido, texto);
+			const turno = await consultar(pedido, texto, undefined, !usarHistorico, usarHistorico);
 			if (requisicao !== revisao.current) return;
-			const mudou = !!guia || turno.cesta_alterada;
-			const nova = mudou || turno.resultado
+			const mudou = turno.cesta_alterada;
+			const nova = mudou
 				? { ...receberCesta(turno.cesta, () => proximoId.current++),
 					demonstracao: pedido.demonstracao }
-				: cesta;
-			const versaoAtual = mudou ? versao + 1 : versao;
+				: pedido;
+			const versaoAtual = mudou || pedido !== cesta ? versao + 1 : versao;
 			if (mudou) {
 				setCesta(nova);
 				setVersao(versaoAtual);
 			}
-			if (guia) {
-				setMensagem("");
-				anexar({ papel: "pessoa", texto: guia.descricao });
-			}
 			if (turno.resultado) {
 				let dados = turno.resultado;
 				let buscas = turno.atualizacoes ?? [];
-				if (buscas.some(buscaAtiva) || buscas.some(buscaComPrecos)) {
-					carregamento = anexar({
-						papel: "buscando",
-						texto: `Buscando preços para sua cesta em ${dados.cidade}…`,
-					});
-				}
-				if (buscas.some(buscaAtiva)) {
-					const concluidas = await acompanhar(buscas, requisicao);
-					if (!concluidas) return;
-					buscas = concluidas;
-				}
-				if (buscas.some(buscaComPrecos)) {
-					const recalculo = await consultar(nova, undefined, AbortSignal.timeout(20_000), false);
+				try {
+					if (buscas.some(buscaAtiva)) {
+						carregamento = anexar({
+							papel: "resultado",
+							resultado: { ...receberResultado(dados, nova), atualizacoes: buscas },
+							versao: versaoAtual,
+						});
+						const concluidas = await acompanhar(buscas, requisicao);
+						if (!concluidas) return;
+						buscas = concluidas;
+					}
+				} catch (erro) {
 					if (requisicao !== revisao.current) return;
-					if (!recalculo.resultado) throw new Error("A cesta não pôde ser recalculada.");
-					dados = recalculo.resultado;
+					console.error("Atualização não concluída; preços já confirmados preservados.", {
+						cidade: dados.cidade, id: turno.id, erro,
+					});
+					buscas = buscas.map((busca) => busca.motivo === "verificacao_portal"
+						? busca : { ...busca, status: "atualizacao_indisponivel" });
+				}
+				const faltaPrecoReal = !usarHistorico && dados.origem.tipo === "real" && dados.sem_oferta.length > 0;
+				if (faltaPrecoReal || buscas.some(buscaComPrecos)) {
+					try {
+						const recalculo = await consultar(nova, undefined, AbortSignal.timeout(20_000), false, faltaPrecoReal);
+						if (requisicao !== revisao.current) return;
+						if (!recalculo.resultado) throw new Error("A atualização não devolveu uma comparação.");
+						dados = recalculo.resultado;
+					} catch (erro) {
+						if (requisicao !== revisao.current) return;
+						console.error("Histórico ou recálculo indisponível.", { id: turno.id, erro });
+						if (faltaPrecoReal) dados = { ...dados, historico_status: "indisponivel" };
+					}
 				}
 				const final: ConteudoMensagem = {
 					papel: "resultado",
@@ -585,15 +581,7 @@ export function App() {
 			});
 			if (requisicao === revisao.current) {
 				setFalha(true);
-				if (guia && conversa.length === 0) {
-					entrada.current?.focus({ preventScroll: true });
-				} else if (carregamento !== undefined) {
-					setConversa((atual) => atual.map((item) => item.id === carregamento ? {
-						id: item.id,
-						papel: "assistente",
-						texto: "Não consegui concluir a consulta de preços. Sua cesta foi preservada; tente comparar novamente.",
-					} : item));
-				} else if (texto) {
+				if (texto) {
 					setMensagem(texto);
 					responder(
 						"Não consegui interpretar a mensagem agora. O texto e a cesta foram preservados. Tente enviar novamente ou abra a cesta para adicionar os itens manualmente.",
@@ -608,8 +596,10 @@ export function App() {
 	}
 
 	const vazia = cesta.itens.length === 0;
-	const ultimoResultado = [...conversa].reverse().find((item) =>
+	const conversaRecente = [...conversa].reverse();
+	const ultimoResultado = conversaRecente.find((item) =>
 		item.papel === "resultado" && item.versao === versao);
+	const ultimoCard = conversaRecente.find((item) => item.papel === "resultado");
 	const perfis = ultimoResultado?.papel === "resultado" ? ultimoResultado.resultado.perfis : undefined;
 	const inicio = conversa.length === 0;
 	const orcamento = centavos(cesta.orcamento);
@@ -618,7 +608,9 @@ export function App() {
 		? "Comparando…"
 		: falha
 			? "Tentar novamente"
-			: "Ver onde comprar";
+			: ultimoResultado?.papel === "resultado" && ultimoResultado.resultado.faltantes.length > 0
+				? "Atualizar preços"
+				: "Ver onde comprar";
 
 	return (
 		<div className={estilos.app} data-inicio={inicio}>
@@ -719,7 +711,7 @@ export function App() {
 													type="button"
 													className={estilos.sugestao}
 													disabled={consultando}
-													onClick={() => abrirExemplo(caso)}
+												onClick={() => abrirExemplo(caso.descricao)}
 												>
 													<strong>{caso.rotulo}</strong>
 													<span>{caso.descricao}</span>
@@ -740,11 +732,6 @@ export function App() {
 											>
 												Digitar com preços fictícios
 											</button>
-										</p>
-									)}
-									{falha && (
-										<p className={estilos.aviso} role="alert">
-											Não consegui abrir o exemplo. Tente novamente.
 										</p>
 									)}
 								</div>
@@ -775,9 +762,18 @@ export function App() {
 										}
 									>
 										{item.papel === "resultado" ? (
-											<ResultadoCompra
+										item.id !== ultimoCard?.id ? (
+											<p className={estilos.comparacaoAnterior}>Comparação anterior ocultada.</p>
+										) : <ResultadoCompra
 												resultado={item.resultado}
 												historico={item.versao !== versao}
+											aoRevisar={!consultando && ultimoResultado?.id === item.id ? abrirCesta : undefined}
+											aoCompararConfirmados={!consultando && ultimoResultado?.id === item.id
+												? () => agirNaComparacao("comparar_encontrados", item.resultado) : undefined}
+											aoSubstituir={!consultando && ultimoResultado?.id === item.id
+												? () => agirNaComparacao("substituir_similar", item.resultado) : undefined}
+											aoManter={!consultando && ultimoResultado?.id === item.id
+												? () => agirNaComparacao("manter_pendentes", item.resultado) : undefined}
 											/>
 										) : (
 											<div className={estilos.balao}>
@@ -786,7 +782,9 @@ export function App() {
 														? "Você"
 														: "A Segunda Parada"}
 												</p>
-												<p role={item.papel === "buscando" ? "status" : undefined}>{item.texto}</p>
+										<p>{item.papel === "assistente"
+											? item.texto.replace(/^\s*(?:\d+\.\s+)?#{1,6}\s+/gm, "")
+											: item.texto}</p>
 											</div>
 										)}
 									</li>

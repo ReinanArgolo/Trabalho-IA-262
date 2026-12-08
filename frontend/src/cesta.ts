@@ -41,6 +41,7 @@ export interface LinhaCompra {
 	data: string | null;
 	lote: string | null;
 	registro?: number;
+	historico: boolean;
 }
 
 export interface Plano {
@@ -75,6 +76,13 @@ export interface Resultado {
 	};
 	planos: Plano[];
 	confirmados?: LinhaCompra[];
+	outrasMarcas?: { produto: string; marca_pedida: string; marcas_disponiveis: string[] }[];
+	historicoStatus?: string;
+	parcial?: {
+		ranking: { filial: string; endereco?: string; cobertos: number; subtotal_centavos: number }[];
+		compras: LinhaCompra[];
+		substituicoes: { linha: LinhaCompra; produto: string; variante?: string; marca: string }[];
+	};
 	observacoesPorItem?: {
 		termo: string;
 		ofertas: {
@@ -87,6 +95,7 @@ export interface Resultado {
 			observado_em: string;
 			lote_id: string;
 			registro_csv: number;
+			source_type?: "historical";
 		}[];
 	}[];
 	faltantes: { nome: string; pedido: string; termo: string }[];

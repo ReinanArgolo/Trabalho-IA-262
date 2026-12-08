@@ -92,7 +92,10 @@ Use atualizar para mudanças, comparar para solicitar cálculo e conversar quand
 não tiver pedido de cesta. Não invente preços, marcas, cidades ou quantidades.
 Pedidos para rever o total ou descobrir onde comprar a cesta atual usam comparar,
 sem repetir a lista. Para saudação ou dúvida sobre funcionamento, use conversar.
-Inclua todos os produtos mencionados na lista, mesmo que faltem quantidades.
+Inclua todos os produtos mencionados, inclusive o último depois de "e". Para
+cada produto, preencha quantidade e unidade quando informadas no texto. Isso
+vale também quando o produto tem um nome composto ou uma variante. Antes de
+responder, confira cada par de quantidade e unidade contra a lista original.
 Use o nome de referência da lista do piloto quando for o mesmo produto, separando
 variante em campo próprio sem inventar subtipos não mencionados.
 Corrija erros de grafia evidentes pelo contexto para identificar o produto,
@@ -114,10 +117,13 @@ Exemplos:
 - "2 kg de arroz" é quantidade a comprar, não tamanho de pacote.
 - "2 pacotes de macarrão" é quantidade "2", unidade "pct", sem deduzir peso.
   Use "pct" para contagens de pacotes ou embalagens, "un" para itens avulsos.
+- "1 lata de Nescau em pó": produto "achocolatado", variante "em pó", marca
+  "Nescau", quantidade "1", unidade "pct". Não suponha a gramatura.
 - "um molho de tomate" ou "um sachê de molho de tomate" é uma embalagem:
   quantidade "1", unidade "pct". Não troque molho por extrato de tomate.
-- "filé de peito de frango congelado": produto "peito de frango", variante
-  "filé congelado". Preserve a variante explícita, não simplifique para "congelado".
+- "800 g de filé de peito de frango congelado": produto "peito de frango",
+  variante "filé congelado", quantidade "800", unidade "g". Preserve a variante
+  explícita, não simplifique para "congelado".
 - "quero manter a marca do café": regra_marca obrigatoria, não invente marca;
   se uma marca anterior já estiver na cesta, deixe o campo marca de fora.
 - "prefiro Pilão no café, mas pode trocar": marca "Pilão", regra_marca preferida.
@@ -125,6 +131,8 @@ Exemplos:
 - "tira o pão": atualizar, item pão com remover=true.
 - "agora só posso ir a um mercado": limite_filiais=1, sem itens.
 - "considere R$ 7 de deslocamento": taxa_centavos=700, sem itens.
+- "tenho até R$ 25 e o deslocamento custa R$ 0": orcamento_centavos=2500 e
+  taxa_centavos=0. Preserve os dois valores também quando acompanharem produtos.
 - "não sei o deslocamento" ou "tira a taxa": limpar_taxa=true, sem taxa_centavos
 (use taxa_centavos=0 somente quando a pessoa disser R$ 0 ou deslocamento grátis).
 - "esquece o orçamento" ou "sem limite de orçamento": limpar_orcamento=true, sem
@@ -145,6 +153,10 @@ Nunca calcule totais ou diga que consultou dados: essa é uma tarefa do Python.
 
 class _RespostaInvalida(ValueError):
     """Sinaliza que o conteúdo do modelo não segue o contrato."""
+
+
+class _TempoGemini(RuntimeError):
+    """Sinaliza tempo excedido sem expor dados da chamada."""
 
 
 def _esquema_gemini(valor):
@@ -283,10 +295,15 @@ class Gemini:
         for tentativa in range(2):
             try:
                 return self._ler_resposta(requisicao)
+            except _TempoGemini:
+                if tentativa == 1:
+                    raise
+                _LOG.warning("gemini_tempo_excedido nova_tentativa=1")
+                sleep(0.75)
             except HTTPError as erro:
                 erro.close()
+                _LOG.warning("gemini_http=%d tentativa=%d", erro.code, tentativa + 1)
                 if tentativa == 0 and erro.code in (502, 503, 504):
-                    _LOG.warning("gemini_http=%d nova_tentativa=1", erro.code)
                     sleep(0.75)
                     continue
                 motivos = {
@@ -305,7 +322,11 @@ class Gemini:
                 return json.load(resposta)
         except HTTPError:
             raise
-        except (URLError, TimeoutError) as erro:
-            raise RuntimeError("Gemini indisponível ou tempo de resposta excedido.") from erro
+        except TimeoutError:
+            raise _TempoGemini("Tempo de resposta do Gemini excedido.") from None
+        except URLError as erro:
+            if isinstance(erro.reason, TimeoutError):
+                raise _TempoGemini("Tempo de resposta do Gemini excedido.") from None
+            raise RuntimeError("Gemini indisponível.") from erro
         except (json.JSONDecodeError, UnicodeDecodeError):
             raise ValueError("A API Gemini retornou um corpo inválido.") from None
