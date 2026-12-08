@@ -185,6 +185,13 @@
 	min-width: 0;
 }
 
+.legendaExemplos {
+	margin-bottom: 0.55rem;
+	color: var(--secundario);
+	font-size: 0.85rem;
+	text-align: center;
+}
+
 .sugestao {
 	display: grid;
 	align-content: start;
@@ -204,6 +211,32 @@
 	color: var(--secundario);
 	font-size: 0.875rem;
 	line-height: 1.45;
+}
+
+.controlesDemonstracao {
+	display: grid;
+	gap: 0.45rem;
+	padding: 0.35rem 0.5rem 0.6rem;
+	border-bottom: 1px solid #dce4f4;
+	color: var(--secundario);
+	font-size: 0.82rem;
+}
+
+.cabecalhoDemonstracao {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.3rem 0.7rem;
+}
+
+.controlesDemonstracao legend {
+	margin-bottom: 0.25rem;
+}
+
+.controlesDemonstracao button[aria-pressed="true"] {
+	background: var(--acento);
+	color: var(--sobre-acento);
 }
 
 .abertura h1,

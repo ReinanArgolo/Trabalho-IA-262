@@ -64,6 +64,48 @@ comparação usam só o motor Python e funcionam sem chave Gemini. Depois de
 `npm run --prefix frontend build`, o mesmo backend serve o site em
 `http://127.0.0.1:8000/`. Os contratos HTTP estão em `/docs`.
 
+### Demonstração da segunda parada
+
+Na tela inicial do aplicativo, clique em um dos três cartões de exemplo em
+Itabuna: **Duas lojas compensam**, **As duas opções empatam** ou **Uma loja
+compensa**. Os preços são fictícios. O cartão já monta a cesta e publica a
+comparação no chat, sem depender do Gemini, do Neon ou do portal. Os botões
+de deslocamento permitem repetir os outros cenários na mesma conversa. Para
+voltar à fonte de preços configurada no servidor, clique em **Sair do exemplo**.
+
+Para ensaiar uma sessão separada a partir da lista escrita, compile o
+front-end, execute na raiz e abra
+`http://127.0.0.1:8001/`:
+
+```bash
+.venv/bin/python -m exemplos.demo_apresentacao
+```
+
+A sessão é separada do servidor principal. O Gemini interpreta as mensagens,
+mas os preços são **fictícios** e o exemplo não usa Neon nem o portal de preços.
+Se a rede ou o Gemini falharem, execute com `--offline`: a mesma tela aceita
+as mensagens abaixo com um intérprete de roteiro, identificado na faixa
+superior. Nos dois modos, o motor calcula os valores na hora.
+
+1. **Quero 2 L de leite, 1 kg de feijão, 500 g de macarrão e 1 kg de filé de peito de frango congelado em Itabuna.**
+2. **Considere R$ 0 de deslocamento.**
+3. **Considere R$ 3 de deslocamento.**
+4. **Considere R$ 7 de deslocamento.**
+
+| Custo extra | Uma filial | Duas filiais | Resultado |
+|---|---:|---:|---|
+| Não informado | R$ 48,00 | R$ 45,00 só em produtos | Mostra o ponto de empate, sem declarar vencedor |
+| R$ 0,00 | R$ 48,00 | R$ 45,00 | Duas filiais |
+| R$ 3,00 | R$ 48,00 | R$ 48,00 | Empate |
+| R$ 7,00 | R$ 48,00 | R$ 52,00 | Uma filial |
+
+Para explicar o custo: em uma filial, o menor subtotal é o do Mercado Vila Sul.
+Dividindo a lista, o Mercado Beira Rio fica com leite e macarrão (R$ 17),
+e o Vila Sul com feijão e frango (R$ 28). O motor soma os subtotais e inclui a
+taxa **uma vez** no plano que usa a segunda filial, então o empate ocorre em
+R$ 48 − R$ 45 = R$ 3. A fila da busca de custo uniforme escolhe o próximo
+estado pelo custo acumulado, e não pelo número de itens já atendidos.
+
 ## Usar preços reais no Neon
 
 Configure `FONTE_PRECOS=neon` e `DATABASE_URL` no arquivo local do servidor.

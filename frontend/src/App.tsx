@@ -20,25 +20,17 @@ import estilos from "./App.module.css";
 
 const cidades: Cidade[] = ["Itabuna", "Ilhéus"];
 
-const sugestoes = [
-	{
-		titulo: "Uma ou duas lojas?",
-		detalhe: "Leite, feijão, macarrão e frango · R$ 7 de deslocamento",
-		lista: exemplo,
-		condicoes: { limite: 2, orcamento: "", deslocamento: "7,00" },
-	},
-	{
-		titulo: "Compra da semana",
-		detalhe: "Arroz, feijão, leite e café · Até R$ 120",
-		lista: "2 kg de arroz, 1 kg de feijão, 2 L de leite e 500 g de café",
-		condicoes: { limite: 2, orcamento: "120,00", deslocamento: "" },
-	},
-	{
-		titulo: "Tudo em uma loja",
-		detalhe: "Café, feijão e arroz · Sem segunda parada",
-		lista: "500 g de café, 1 kg de feijão e 1 kg de arroz",
-		condicoes: { limite: 1, orcamento: "", deslocamento: "" },
-	},
+const exemplosDeslocamento = [
+	{ titulo: "Duas lojas compensam", taxa: "0,00" },
+	{ titulo: "As duas opções empatam", taxa: "3,00" },
+	{ titulo: "Uma loja compensa", taxa: "7,00" },
+] as const;
+
+const itensDemonstracao = [
+	{ nome: "leite", quantidade: "2", unidade: "L", variante: "integral UHT" },
+	{ nome: "feijão", quantidade: "1", unidade: "kg", variante: "carioca" },
+	{ nome: "macarrão", quantidade: "500", unidade: "g", variante: "espaguete" },
+	{ nome: "peito de frango", quantidade: "1", unidade: "kg", variante: "filé congelado" },
 ] as const;
 
 const inicial: Cesta = {
@@ -379,9 +371,29 @@ export function App() {
 		setConsultando(false);
 	}
 
-	function escolherSugestao(sugestao: (typeof sugestoes)[number]) {
-		alterar(sugestao.condicoes);
-		setMensagem(sugestao.lista);
+	function abrirExemplo(taxa: string) {
+		const inicialDemo: Cesta = {
+			...inicial,
+			cidade: "Itabuna",
+			demonstracao: true,
+			itens: itensDemonstracao.map((item) => ({
+				...item, id: proximoId.current++, marca: "", regraMarca: "livre",
+			})),
+		};
+		testarDeslocamento(taxa, inicialDemo);
+	}
+
+	function testarDeslocamento(taxa: string, base = cesta) {
+		const descricao = cesta.demonstracao
+			? `Considere R$ ${taxa} de deslocamento.`
+			: `Em Itabuna: ${exemplo}. Considere R$ ${taxa} de deslocamento.`;
+		void comparar(undefined, { cesta: { ...base, limite: 2, deslocamento: taxa }, descricao });
+	}
+
+	function sairDoExemplo() {
+		alterar({ ...inicial, demonstracao: false });
+		setConversa([]);
+		setMensagem("");
 		entrada.current?.focus({ preventScroll: true });
 	}
 
@@ -437,16 +449,17 @@ export function App() {
 		);
 	}
 
-	async function comparar(texto?: string) {
+	async function comparar(texto?: string, guia?: { cesta: Cesta; descricao: string }) {
 		if (consultando) return;
+		const pedido = guia?.cesta ?? cesta;
 		if (texto) anexar({ papel: "pessoa", texto });
-		if (!texto && cesta.itens.length === 0) {
+		if (!texto && pedido.itens.length === 0) {
 			responder(
 				"A cesta está vazia. Escreva o que você quer comprar primeiro.",
 			);
 			return;
 		}
-		const problema = texto ? null : verificar(cesta);
+		const problema = texto ? null : verificar(pedido);
 		if (problema) {
 			setPendencia(problema);
 			if (!modal.current?.open) {
@@ -461,16 +474,21 @@ export function App() {
 		setFalha(false);
 		setConsultando(true);
 		try {
-			const turno = await consultar(cesta, texto);
+			const turno = await consultar(pedido, texto);
 			if (requisicao !== revisao.current) return;
-			const mudou = turno.cesta_alterada;
+			const mudou = !!guia || turno.cesta_alterada;
 			const nova = mudou || turno.resultado
-				? receberCesta(turno.cesta, () => proximoId.current++)
+				? { ...receberCesta(turno.cesta, () => proximoId.current++),
+					demonstracao: pedido.demonstracao }
 				: cesta;
 			const versaoAtual = mudou ? versao + 1 : versao;
 			if (mudou) {
 				setCesta(nova);
 				setVersao(versaoAtual);
+			}
+			if (guia) {
+				setMensagem("");
+				anexar({ papel: "pessoa", texto: guia.descricao });
 			}
 			if (turno.resultado) {
 				let dados = turno.resultado;
@@ -509,12 +527,14 @@ export function App() {
 			}
 		} catch (erro) {
 			console.error("Falha ao consultar o serviço de cesta.", {
-				cidade: cesta.cidade,
+				cidade: pedido.cidade,
 				erro,
 			});
 			if (requisicao === revisao.current) {
 				setFalha(true);
-				if (carregamento !== undefined) {
+				if (guia && conversa.length === 0) {
+					entrada.current?.focus({ preventScroll: true });
+				} else if (carregamento !== undefined) {
 					setConversa((atual) => atual.map((item) => item.id === carregamento ? {
 						id: item.id,
 						papel: "assistente",
@@ -635,23 +655,31 @@ export function App() {
 								<h1 id="titulo-inicio">O que você precisa comprar?</h1>
 							</header>
 							{vazia && (
-								<ul
-									className={estilos.sugestoes}
-									aria-label="Sugestões para a sua lista"
-								>
-									{sugestoes.map((sugestao) => (
-										<li key={sugestao.titulo}>
-											<button
-												type="button"
-												className={estilos.sugestao}
-												onClick={() => escolherSugestao(sugestao)}
-											>
-												<strong>{sugestao.titulo}</strong>
-												<span>{sugestao.detalhe}</span>
-											</button>
-										</li>
-									))}
-								</ul>
+								<div>
+									<p className={estilos.legendaExemplos}>
+										Exemplos em Itabuna com preços fictícios
+									</p>
+									<ul className={estilos.sugestoes} aria-label="Exemplos de comparação">
+										{exemplosDeslocamento.map(({ titulo, taxa }) => (
+											<li key={taxa}>
+												<button
+													type="button"
+													className={estilos.sugestao}
+													disabled={consultando}
+													onClick={() => abrirExemplo(taxa)}
+												>
+													<strong>{titulo}</strong>
+													<span>R$ {taxa} de deslocamento</span>
+												</button>
+											</li>
+										))}
+									</ul>
+									{falha && (
+										<p className={estilos.aviso} role="alert">
+											Não consegui abrir o exemplo. Tente novamente.
+										</p>
+									)}
+								</div>
 							)}
 						</section>
 					) : (
@@ -709,6 +737,29 @@ export function App() {
 							data-inicio={inicio}
 							onSubmit={adicionar}
 						>
+							{cesta.demonstracao && (
+								<div className={estilos.controlesDemonstracao}>
+									<div className={estilos.cabecalhoDemonstracao}>
+										<p>Exemplo com preços fictícios</p>
+										<button type="button" className={estilos.textoBotao} onClick={sairDoExemplo}>
+											Sair do exemplo
+										</button>
+									</div>
+									<fieldset className={estilos.atalhosCompra} disabled={consultando || vazia}>
+										<legend>Testar deslocamento</legend>
+										{exemplosDeslocamento.map(({ taxa }) => (
+											<button
+												key={taxa}
+												type="button"
+												aria-pressed={deslocamento === centavos(taxa)}
+												onClick={() => testarDeslocamento(taxa)}
+											>
+												R$ {taxa}
+											</button>
+										))}
+									</fieldset>
+								</div>
+							)}
 							<label htmlFor="lista" className={estilos.somenteLeitor}>
 								Escreva sua lista de compras
 							</label>

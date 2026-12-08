@@ -239,7 +239,11 @@ export async function consultar(
 	atualizar = true,
 ): Promise<Turno> {
 	const dados = serializar(cesta);
-	const rota = mensagem ? "/api/chat" : `/api/comparar?atualizar=${atualizar}`;
+	const parametros = new URLSearchParams();
+	if (!mensagem) parametros.set("atualizar", String(atualizar));
+	if (cesta.demonstracao) parametros.set("simulado", "true");
+	const base = mensagem ? "/api/chat" : "/api/comparar";
+	const rota = parametros.size ? `${base}?${parametros}` : base;
 	const resposta = await fetch(rota, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
