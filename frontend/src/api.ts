@@ -9,6 +9,7 @@ import {
 	type RegraMarca,
 	type Resultado,
 	type Unidade,
+	type UnidadeConteudo,
 } from "./cesta";
 
 type ItemServidor = {
@@ -18,6 +19,8 @@ type ItemServidor = {
 	marca: string | null;
 	regra_marca: RegraMarca | null;
 	variante: string | null;
+	tipo_embalagem?: string | null;
+	conteudo_embalagem?: { quantidade: string; unidade: UnidadeConteudo } | null;
 	gtin: string | null;
 	termos_busca?: string[];
 };
@@ -33,6 +36,7 @@ type CestaServidor = {
 type CompraServidor = {
 	produto: string;
 	variante?: string;
+	tipo_embalagem?: string | null;
 	marca: string | null;
 	descricao?: string;
 	quantidade: string | number | null;
@@ -61,6 +65,7 @@ type PlanoServidor = {
 };
 
 type ResultadoServidor = {
+	situacao_cobertura?: "completa" | "itens_sem_preco" | "limite_filiais";
 	outras_marcas?: Resultado["outrasMarcas"];
 	historico_status?: string;
 	parcial?: {
@@ -85,6 +90,8 @@ type ResultadoServidor = {
 		marca?: string;
 		gtin?: string;
 		termo_busca?: string;
+		tipo_embalagem?: string;
+		conteudo_embalagem?: ItemServidor["conteudo_embalagem"];
 		quantidade: string;
 		unidade: Unidade;
 	}[];
@@ -122,6 +129,10 @@ function serializar(cesta: Cesta) {
 			marca: item.regraMarca === "livre" ? null : item.marca.trim() || null,
 			regra_marca: item.regraMarca,
 			variante: item.variante || null,
+			tipo_embalagem: item.tipoEmbalagem?.trim() || null,
+			conteudo_embalagem: item.conteudoEmbalagem?.quantidade.trim() && item.conteudoEmbalagem.unidade
+				? { ...item.conteudoEmbalagem, quantidade: item.conteudoEmbalagem.quantidade.trim() }
+				: null,
 			gtin: item.gtin || null,
 			termos_busca: item.termosBusca ?? [],
 		})),
@@ -145,6 +156,8 @@ export function receberCesta(cesta: CestaServidor, novoId: () => number): Cesta 
 			marca: item.marca ?? "",
 			regraMarca: item.regra_marca ?? (item.marca ? "obrigatoria" : "livre"),
 			variante: item.variante ?? undefined,
+			tipoEmbalagem: item.tipo_embalagem ?? undefined,
+			conteudoEmbalagem: item.conteudo_embalagem ?? undefined,
 			gtin: item.gtin ?? undefined,
 			termosBusca: item.termos_busca,
 		})),
@@ -172,10 +185,13 @@ export function receberResultado(dados: ResultadoServidor, cesta: Cesta): Result
 				itemId: item.id,
 				produto: [compra.produto, compra.variante].filter(Boolean).join(" "),
 				marca: compra.marca ?? "",
-				solicitado: `${item.quantidade} ${item.unidade === "pct"
-					? (Number(item.quantidade) === 1 ? "pacote" : "pacotes") : item.unidade}`,
+				solicitado: [item.quantidade, item.unidade === "pct"
+					? (Number(item.quantidade) === 1 ? "embalagem" : "embalagens") : item.unidade,
+				item.tipoEmbalagem ? `(${item.tipoEmbalagem})` : ""].filter(Boolean).join(" "),
 				comprado: medidaComprada(compra.comprado, compra.unidade_base),
-				embalagem: compra.quantidade === null ? "" : `${compra.quantidade} ${compra.unidade}`,
+				embalagem: compra.quantidade === null ? "" : [
+					compra.tipo_embalagem, `${compra.quantidade} ${compra.unidade}`,
+				].filter(Boolean).join(" · "),
 				embalagens: compra.embalagens,
 				formatoVenda: compra.formato_venda ?? "embalagem",
 				preco: compra.preco_centavos,
@@ -225,12 +241,18 @@ export function receberResultado(dados: ResultadoServidor, cesta: Cesta): Result
 			})),
 		} : undefined,
 		observacoesPorItem: dados.precos_encontrados,
-		faltantes: dados.sem_oferta.map(({ produto, variante, marca, gtin, termo_busca, quantidade, unidade }) => {
+		faltantes: dados.sem_oferta.map((
+			{ produto, variante, marca, gtin, termo_busca, quantidade, unidade, tipo_embalagem, conteudo_embalagem },
+		) => {
 			const nome = [produto, variante, marca].filter(Boolean).join(" ");
 			const valor = Number(quantidade);
 			const medida = valor.toLocaleString("pt-BR");
-			const rotulo = unidade === "pct" ? (valor === 1 ? "pacote" : "pacotes") : unidade;
-			return { nome, pedido: `${medida} ${rotulo} de ${nome}`, termo: termo_busca || gtin || nome };
+			const rotulo = unidade === "pct" ? (valor === 1 ? "embalagem" : "embalagens") : unidade;
+			const detalhe = [tipo_embalagem, conteudo_embalagem
+				? `${conteudo_embalagem.quantidade} ${conteudo_embalagem.unidade} por embalagem` : ""]
+				.filter(Boolean).join(" · ");
+			const pedido = `${medida} ${rotulo} de ${nome}${detalhe ? ` (${detalhe})` : ""}`;
+			return { nome, pedido, termo: termo_busca || gtin || nome };
 		}),
 		porFilial: dados.cobertura.map((linha) => ({
 			filial: filial(linha.filial, linha.endereco),

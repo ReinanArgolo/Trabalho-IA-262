@@ -59,10 +59,10 @@ class AtualizacaoTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(plano["compras"][0]["embalagens"], 1)
             self.assertEqual(plano["compras"][0]["comprado"], 500)
 
-    def test_cafe_melitta_reconsulta_por_marca_sem_aceitar_consulta_generica(self):
-        """Inclui uma busca lexical alternativa, não libera outra marca nem GTIN."""
+    def test_gera_busca_curta_sem_liberar_marca_nem_gtin(self):
+        """Permite um termo amplo, mas restringe uma busca que tem GTIN."""
         item = {"produto": "café", "marca": "Melitta", "termos_busca": ["café", "Melitta"]}
-        self.assertEqual(termos_busca(item), ["café Melitta", "Melitta"])
+        self.assertEqual(termos_busca(item), ["café Melitta", "Melitta", "café"])
         self.assertEqual(termos_busca({**item, "gtin": "7891021006125"}), ["7891021006125"])
 
     async def test_cesta_de_itabuna_com_file_presunto_e_carne_suina(self):
@@ -145,7 +145,8 @@ class AtualizacaoTest(unittest.IsolatedAsyncioTestCase):
         item = {"produto": "achocolatado", "variante": "em pó", "marca": "Nescau",
                 "unidade": "un", "quantidade": "1"}
         erro = {"status": "erro", "motivo": "verificacao_portal"}
-        coletor = Mock(return_value={"nescau": erro})
+        principal = termos_busca(item)[0]
+        coletor = Mock(return_value={principal: erro})
         fila = Atualizacoes(coletor, cooldown_verificacao=60)
         busca, = fila.solicitar("Itabuna", [item])
         fila._fila.shutdown(wait=True)
@@ -157,7 +158,7 @@ class AtualizacaoTest(unittest.IsolatedAsyncioTestCase):
                                            "quantidade": "1", "marca": "Melitta"}])
         self.assertIsNone(pausa["id"])
         self.assertEqual(pausa["motivo"], "verificacao_portal")
-        coletor.assert_called_once_with("Itabuna", ["nescau"])
+        coletor.assert_called_once_with("Itabuna", [principal])
 
     async def test_carne_por_peso_exige_unidade_de_venda_explicita(self):
         """Não contabiliza porção nem supõe que a descrição KG indique preço por kg."""
@@ -221,14 +222,38 @@ class AtualizacaoTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(final["status"], "coletado")
         self.assertEqual([t["compativel"] for t in final["tentativas"]], [False, True])
 
-    def test_alternativas_nao_removem_marca_variante_ou_gtin(self):
-        """Impede buscas genéricas que descartem condições obrigatórias."""
+    def test_alternativas_ampliam_termo_sem_ampliar_identidade(self):
+        """Gera termos flexíveis e só confirma marca e variante informadas."""
         item = {
             "produto": "leite", "variante": "sem lactose", "marca": "Betânia",
             "termos_busca": ["leite Betânia", "sem lactose Betânia"],
         }
-        self.assertEqual(termos_busca(item), ["leite sem lactose Betânia", "sem lactose Betânia"])
+        self.assertEqual(termos_busca(item), ["leite Betânia", "leite sem lactose Betânia",
+                                            "sem lactose Betânia", "Betânia", "leite"])
         self.assertEqual(termos_busca({**item, "gtin": "7891000000000"}), ["7891000000000"])
+        base = {"termo": "leite", "filial_id": 1, "unidade": "L", "quantidade": "1",
+                "gtin": "7891000000000", "preco_centavos": 499}
+        linhas = [{**base, "descricao": descricao} for descricao in (
+            "LEITE CONDENSADO ZERO LACTOSE BETANIA 1L", "LEITE ZERO LACTOSE MARCA X 1L",
+            "LEITE COM LACTOSE BETANIA 1L", "LEITE ZERO LACTOSE BETANIA 1L",
+        )]
+        ofertas = ofertas_por_embalagem([item], linhas)
+        self.assertEqual([oferta["descricao"] for oferta in ofertas], [linhas[-1]["descricao"]])
+
+    def test_timeout_na_abertura_nao_repete_variante_e_abre_circuito(self):
+        """Identifica uma falha de acesso e pausa o portal após dois timeouts."""
+        erro = {"status": "erro", "motivo": "timeout_portal", "etapa": "abrir_portal"}
+        coletor = Mock(side_effect=lambda _cidade, termos: dict.fromkeys(termos, erro))
+        fila = Atualizacoes(coletor, cooldown_verificacao=60)
+        item = {"produto": "sabão", "variante": "neutro", "unidade": "pct", "quantidade": "1"}
+        buscas = fila.solicitar("Itabuna", [item, {**item, "produto": "desinfetante"}])
+        fila._fila.shutdown(wait=True)
+        self.assertEqual([fila.status(busca["id"])["motivo"] for busca in buscas],
+                         ["timeout_portal", "timeout_portal"])
+        pausa, = fila.solicitar("Ilhéus", [{**item, "produto": "detergente"}])
+        self.assertEqual(pausa["motivo"], "timeout_portal_pausado")
+        self.assertIsNone(pausa["id"])
+        coletor.assert_called_once_with("Itabuna", ["desinfetante neutro", "sabão neutro"])
 
     async def test_corrige_creamcraker_e_calcula_seis_pacotes_sem_cadastro(self):
         """Usa a embalagem real, sem promover uma descrição vaga ou de outro produto."""

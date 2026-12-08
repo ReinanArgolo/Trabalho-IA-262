@@ -9,13 +9,24 @@ from segunda_parada.coletor import (
     BUSCA,
     CARTOES,
     _clicar_sem_avisos,
+    _TempoAberturaPortal,
     consultar,
     extrair_observacao,
+    preparar_cidade,
 )
 
 
 class ConsultaTest(unittest.TestCase):
     """Valida o reenvio do formulário sem acessar o portal em testes."""
+
+    def test_timeout_de_navegacao_independe_da_carga_de_imagens(self):
+        """Espera o DOM inicial e distingue timeout de busca sem resultados."""
+        pagina = Mock(url="https://precodahora.ba.gov.br/")
+        pagina.goto.side_effect = PlaywrightTimeout("sem resposta")
+        with self.assertRaises(_TempoAberturaPortal):
+            preparar_cidade(pagina, "Itabuna")
+        self.assertEqual(pagina.goto.call_args.kwargs["wait_until"], "domcontentloaded")
+        pagina.locator.assert_not_called()
 
     def test_fecha_anuncio_tardio_e_repete_clique_de_localizacao(self):
         """Recupera o menu interceptado por um anúncio já conhecido."""

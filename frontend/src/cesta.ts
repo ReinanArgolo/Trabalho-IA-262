@@ -1,5 +1,6 @@
 export type Cidade = "Itabuna" | "Ilhéus";
 export type Unidade = "kg" | "g" | "L" | "mL" | "un" | "pct";
+export type UnidadeConteudo = Exclude<Unidade, "pct">;
 export type RegraMarca = "livre" | "preferida" | "obrigatoria";
 
 export interface Item {
@@ -8,6 +9,8 @@ export interface Item {
 	quantidade: string;
 	unidade: Unidade | "";
 	variante?: string;
+	tipoEmbalagem?: string;
+	conteudoEmbalagem?: { quantidade: string; unidade: UnidadeConteudo | "" };
 	gtin?: string;
 	termosBusca?: string[];
 	regraMarca: RegraMarca;

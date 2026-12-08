@@ -149,6 +149,7 @@ def lote_neon(cidade: str, *, incluir_atualizacoes: bool = False,
         vistas.add(chave)
         if linha["lote_id"] != primeira["lote_id"]:
             atualizados.add(linha["lote_id"])
+        descricao = linha.get("descricao_original")
         linha = {k: v for k, v in linha.items()
                  if k not in {"data_lote", "base", "termo", "descricao_original",
                               "gtin_informado", "referencia_venda_exibida",
@@ -156,6 +157,8 @@ def lote_neon(cidade: str, *, incluir_atualizacoes: bool = False,
         linha["unidade"] = _UNIDADES.get(linha["unidade"], linha["unidade"])
         linha["quantidade"] = str(linha["quantidade"])
         linha["observado_em"] = linha["observado_em"].isoformat()
+        if descricao:
+            linha["descricao"] = descricao
         if dias_historico is not None:
             linha["source_type"] = "historical"
         lote["ofertas"].append(linha)
